@@ -4,9 +4,11 @@
 function init() {
   $ui.register((ctx) => {
     const EXCLUDE_KEY = "exclude_anime_on_list_enabled"
+    const LAST_SYNC_KEY = "exclude_anime_on_list_last_sync"
     const CONTROL_SELECTOR = "[data-exclude-list-option]"
     const BTN_ID = "rw-exclude-on-list-btn"
     const SYNC_BTN_ID = "rw-sync-anilist-btn"
+    const SYNC_STATUS_ID = "rw-sync-status-label"
     const HOME_ROOT = "[data-home-screen]"
     const END_DIVIDER = '[data-home-screen] [data-home-screen-item-divider="true"]'
 
@@ -18,10 +20,23 @@ function init() {
       enabled = true
     }
 
+    let lastSyncText = ""
+    try {
+      const savedSync = $storage.get(LAST_SYNC_KEY)
+      if (typeof savedSync === "string") lastSyncText = savedSync
+    } catch (e) {}
+
+    let isSyncing = false
     let optionUnlisten = []
     let injectingModal = false
     let filteringCards = false
     let filterAgain = false
+
+    function delay(ms) {
+      return new Promise((resolve) => {
+        ctx.setTimeout(() => resolve(), ms)
+      })
+    }
 
     function normalizeTitle(str) {
       return String(str || "")
@@ -100,14 +115,39 @@ function init() {
       return { ids: ids, titles: titles }
     }
 
-    function syncAniListCollection() {
+    async function syncAniListAccountCollection() {
+      if (isSyncing) return
+      isSyncing = true
       try {
-        if (typeof $anilist !== "undefined" && typeof $anilist.refreshAnimeCollection === "function") {
-          $anilist.refreshAnimeCollection()
+        if (typeof $anilist !== "undefined") {
+          if (typeof $anilist.refreshAnimeCollection === "function") {
+            const res = $anilist.refreshAnimeCollection()
+            if (res && typeof res.then === "function") {
+              await res
+            }
+          }
+          if (typeof $anilist.getAnimeCollection === "function") {
+            const r1 = $anilist.getAnimeCollection(true)
+            if (r1 && typeof r1.then === "function") await r1
+          }
+          if (typeof $anilist.getRawAnimeCollection === "function") {
+            const r2 = $anilist.getRawAnimeCollection(true)
+            if (r2 && typeof r2.then === "function") await r2
+          }
         }
+        await delay(600)
+        const now = new Date()
+        const hh = String(now.getHours()).padStart(2, "0")
+        const mm = String(now.getMinutes()).padStart(2, "0")
+        lastSyncText = "synced " + hh + ":" + mm
+        try {
+          $storage.set(LAST_SYNC_KEY, lastSyncText)
+        } catch (e) {}
       } catch (err) {
-        console.error("Failed to sync AniList collection:", err)
+        console.error("Failed to sync AniList account collection:", err)
+        lastSyncText = "sync error"
       }
+      isSyncing = false
     }
 
     function titleMatchesAny(candidateText, titleList) {
@@ -239,13 +279,20 @@ function init() {
       const syncBtnStyle =
         "display:inline-flex;align-items:center;padding:0.1rem 0.45rem;border-radius:0.35rem;font-size:0.75rem;line-height:1.2;font-weight:500;cursor:pointer;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
 
+      const statusNote = lastSyncText
+        ? '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0.65">' + lastSyncText + "</span>"
+        : '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0"></span>'
+
       return (
         '<div style="flex:1">' +
         '<div style="font-size:0.875rem;font-weight:600;color:#fff">Exclude anime on list</div>' +
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
         '<p style="display:flex;align-items:center;gap:0.4rem;font-size:0.75rem;opacity:0.75;margin-top:0.3rem">' +
         "<span>anilist account:</span>" +
-        '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">Sync</button>' +
+        '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">' +
+        (isSyncing ? "Syncing..." : "Sync") +
+        "</button>" +
+        statusNote +
         "</p>" +
         "</div>" +
         '<button type="button" id="' + BTN_ID + '" style="' + btnStyle + '">' +
@@ -296,7 +343,8 @@ function init() {
         })
 
         await bindButton(SYNC_BTN_ID, container, async () => {
-          syncAniListCollection()
+          await drawModalControl(container)
+          await syncAniListAccountCollection()
           await applyCarouselExclusion(true)
         })
       }, 60)
