@@ -28,9 +28,10 @@ function init() {
         .trim()
     }
 
-    function getListedAnimeSets() {
+    function getListedAnimeSets(bypassCache) {
       const ids = {}
       const titles = []
+      const useBypass = bypassCache === true
 
       function addTitle(raw) {
         if (!raw) return
@@ -83,10 +84,10 @@ function init() {
       try {
         if (typeof $anilist !== "undefined") {
           if (typeof $anilist.getAnimeCollection === "function") {
-            collectFromCollection($anilist.getAnimeCollection(false))
+            collectFromCollection($anilist.getAnimeCollection(useBypass))
           }
           if (typeof $anilist.getRawAnimeCollection === "function") {
-            collectFromCollection($anilist.getRawAnimeCollection(false))
+            collectFromCollection($anilist.getRawAnimeCollection(useBypass))
           }
         }
       } catch (err) {
@@ -183,11 +184,11 @@ function init() {
       return items
     }
 
-    async function runCarouselFilter() {
+    async function runCarouselFilter(bypassCache) {
       const homeRoot = await ctx.dom.queryOne(HOME_ROOT)
       if (!homeRoot) return
 
-      const sets = enabled ? getListedAnimeSets() : { ids: {}, titles: [] }
+      const sets = enabled ? getListedAnimeSets(bypassCache) : { ids: {}, titles: [] }
       const cards = await collectCandidateCards(homeRoot)
 
       for (let i = 0; i < cards.length; i++) {
@@ -212,7 +213,7 @@ function init() {
       }
     }
 
-    async function applyCarouselExclusion() {
+    async function applyCarouselExclusion(bypassCache) {
       if (filteringCards) {
         filterAgain = true
         return
@@ -221,7 +222,7 @@ function init() {
       try {
         do {
           filterAgain = false
-          await runCarouselFilter()
+          await runCarouselFilter(bypassCache)
         } while (filterAgain)
       } catch (e) {
         console.error("Failed to filter home carousel cards:", e)
@@ -266,7 +267,7 @@ function init() {
           enabled = !enabled
           $storage.set(EXCLUDE_KEY, enabled)
           await drawModalControl(container)
-          await applyCarouselExclusion()
+          await applyCarouselExclusion(false)
         })
       )
 
@@ -274,7 +275,7 @@ function init() {
       optionUnlisten.push(
         syncBtn.addEventListener("click", async () => {
           syncAniListCollection()
-          await applyCarouselExclusion()
+          await applyCarouselExclusion(true)
         })
       )
     }
@@ -332,32 +333,32 @@ function init() {
 
     ctx.dom.onReady(() => {
       injectModalButton()
-      applyCarouselExclusion()
+      applyCarouselExclusion(false)
 
       ctx.dom.observe('[role="dialog"]', () => {
         injectModalButton()
       })
 
       ctx.dom.observe(END_DIVIDER, () => {
-        applyCarouselExclusion()
+        applyCarouselExclusion(false)
       })
     })
 
     ctx.dom.onMainTabReady(() => {
       injectingModal = false
       filteringCards = false
-      applyCarouselExclusion()
+      applyCarouselExclusion(false)
     })
 
     ctx.screen.onNavigate((e) => {
       if (e.pathname === "/") {
-        ctx.setTimeout(() => applyCarouselExclusion(), 500)
+        ctx.setTimeout(() => applyCarouselExclusion(false), 500)
       }
     })
 
     ctx.setInterval(() => {
       if (enabled) {
-        applyCarouselExclusion()
+        applyCarouselExclusion(false)
       }
     }, 1500)
   })
