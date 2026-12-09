@@ -1,7 +1,7 @@
 {
   "id": "exclude-anime-on-list",
   "name": "Exclude Anime on List",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "manifestURI": "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-anime-on-list.json",
   "language": "javascript",
   "type": "plugin",
