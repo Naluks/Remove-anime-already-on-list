@@ -5,6 +5,7 @@ function init() {
   $ui.register((ctx) => {
     const EXCLUDE_KEY = "exclude_anime_on_list_enabled"
     const LAST_SYNC_KEY = "exclude_anime_on_list_last_sync"
+    const ACCOUNT_NAME_KEY = "exclude_anime_on_list_account_name"
     const CONTROL_SELECTOR = "[data-exclude-list-option]"
     const BTN_ID = "rw-exclude-on-list-btn"
     const SYNC_BTN_ID = "rw-sync-anilist-btn"
@@ -26,11 +27,63 @@ function init() {
       if (typeof savedSync === "string") lastSyncText = savedSync
     } catch (e) {}
 
+    let accountName = ""
+    try {
+      const savedAcct = $storage.get(ACCOUNT_NAME_KEY)
+      if (typeof savedAcct === "string") accountName = savedAcct
+    } catch (e) {}
+
     let isSyncing = false
     let optionUnlisten = []
     let injectingModal = false
     let filteringCards = false
     let filterAgain = false
+    let lastAutoRefreshAt = 0
+
+    function extractAccountName(col) {
+      try {
+        if (typeof $anilist !== "undefined") {
+          const fnNames = ["getViewer", "getCurrentUser", "getUser", "getAccount"]
+          for (let i = 0; i < fnNames.length; i++) {
+            if (typeof $anilist[fnNames[i]] === "function") {
+              const u = $anilist[fnNames[i]]()
+              const candidate =
+                (u && (u.name || u.username || u.viewerName)) ||
+                (u && u.Viewer && (u.Viewer.name || u.Viewer.username)) ||
+                (u && u.data && u.data.Viewer && (u.data.Viewer.name || u.data.Viewer.username)) ||
+                ""
+              if (candidate) return String(candidate)
+            }
+          }
+        }
+      } catch (e) {}
+
+      if (!col || typeof col !== "object") return ""
+      const mlc =
+        col.MediaListCollection ||
+        col.mediaListCollection ||
+        (col.data && (col.data.MediaListCollection || col.data.mediaListCollection)) ||
+        null
+
+      const candidates = [
+        col.user && (col.user.name || col.user.username),
+        col.viewer && (col.viewer.name || col.viewer.username),
+        mlc && mlc.user && (mlc.user.name || mlc.user.username),
+        col.username,
+      ]
+      for (let i = 0; i < candidates.length; i++) {
+        if (candidates[i]) return String(candidates[i])
+      }
+      return ""
+    }
+
+    function saveAccountName(name) {
+      if (!name) return
+      accountName = String(name)
+      try {
+        $storage.set(ACCOUNT_NAME_KEY, accountName)
+      } catch (e) {}
+    }
 
     function normalizeTitle(str) {
       return String(str || "")
@@ -75,6 +128,9 @@ function init() {
 
       function collectFromCollection(col) {
         if (!col) return
+        const foundName = extractAccountName(col)
+        if (foundName) saveAccountName(foundName)
+
         const mlc =
           col.MediaListCollection ||
           col.mediaListCollection ||
@@ -116,10 +172,14 @@ function init() {
             $anilist.refreshAnimeCollection()
           }
           if (typeof $anilist.getAnimeCollection === "function") {
-            $anilist.getAnimeCollection(true)
+            const c1 = $anilist.getAnimeCollection(true)
+            const n1 = extractAccountName(c1)
+            if (n1) saveAccountName(n1)
           }
           if (typeof $anilist.getRawAnimeCollection === "function") {
-            $anilist.getRawAnimeCollection(true)
+            const c2 = $anilist.getRawAnimeCollection(true)
+            const n2 = extractAccountName(c2)
+            if (n2) saveAccountName(n2)
           }
         }
         const now = new Date()
@@ -135,6 +195,17 @@ function init() {
         console.error("Failed to sync AniList account collection:", err)
         lastSyncText = "sync error"
       }
+    }
+
+    function autoRefreshIfStale() {
+      const nowMs = Date.now ? Date.now() : new Date().getTime()
+      if (nowMs - lastAutoRefreshAt < 60000) return
+      lastAutoRefreshAt = nowMs
+      try {
+        if (typeof $anilist !== "undefined" && typeof $anilist.refreshAnimeCollection === "function") {
+          $anilist.refreshAnimeCollection()
+        }
+      } catch (e) {}
     }
 
     function titleMatchesAny(candidateText, titleList) {
@@ -266,6 +337,7 @@ function init() {
       const syncBtnStyle =
         "display:inline-flex;align-items:center;padding:0.1rem 0.45rem;border-radius:0.35rem;font-size:0.75rem;line-height:1.2;font-weight:500;cursor:pointer;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
 
+      const accountLabel = accountName ? " " + accountName : ""
       const statusNote = lastSyncText
         ? '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0.65">' + lastSyncText + "</span>"
         : '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0"></span>'
@@ -275,7 +347,7 @@ function init() {
         '<div style="font-size:0.875rem;font-weight:600;color:#fff">Exclude anime on list</div>' +
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
         '<p style="display:flex;align-items:center;gap:0.4rem;font-size:0.75rem;opacity:0.75;margin-top:0.3rem">' +
-        "<span>anilist account:</span>" +
+        "<span>anilist account:" + accountLabel + "</span>" +
         '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">' +
         (isSyncing ? "Syncing..." : "Sync") +
         "</button>" +
@@ -400,6 +472,7 @@ function init() {
       })
 
       ctx.dom.observe(END_DIVIDER, () => {
+        autoRefreshIfStale()
         applyCarouselExclusion(false)
       })
     })
@@ -407,11 +480,13 @@ function init() {
     ctx.dom.onMainTabReady(() => {
       injectingModal = false
       filteringCards = false
+      autoRefreshIfStale()
       applyCarouselExclusion(false)
     })
 
     ctx.screen.onNavigate((e) => {
       if (e.pathname === "/") {
+        autoRefreshIfStale()
         ctx.setTimeout(() => applyCarouselExclusion(false), 400)
       }
     })
