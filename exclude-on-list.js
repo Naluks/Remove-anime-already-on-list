@@ -83,7 +83,6 @@ function init() {
       for (let i = 0; i < titleList.length; i++) {
         const listed = titleList[i]
         if (norm === listed) return true
-        // Match base series name when carousel item includes season/cour/part suffixes
         if (listed.length >= 5 && norm.indexOf(listed + " ") === 0) return true
       }
       return false
@@ -125,26 +124,35 @@ function init() {
       return false
     }
 
+    async function collectCandidateCards(homeRoot) {
+      const explicit = await homeRoot.query(
+        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
+      )
+      if (explicit && explicit.length > 0) {
+        return explicit
+      }
+
+      // Fallback: find elements containing links or images inside home sections
+      const items = []
+      const sections = await homeRoot.query("section, [data-home-screen-item]")
+      for (let s = 0; s < sections.length; s++) {
+        const sec = sections[s]
+        const links = await sec.query("a[href]")
+        for (let l = 0; l < links.length; l++) {
+          const parent = await links[l].getParent()
+          const grandParent = parent ? await parent.getParent() : null
+          items.push(grandParent || parent || links[l])
+        }
+      }
+      return items
+    }
+
     async function runCarouselFilter() {
       const homeRoot = await ctx.dom.queryOne("[data-home-screen]")
       if (!homeRoot) return
 
       const sets = excludeOnList ? getListedAnimeSets() : { ids: {}, titles: [] }
-
-      // Look for explicit card selectors first, and also check elements containing entry/media links
-      let cards = await homeRoot.query(
-        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
-      )
-
-      if (!cards || cards.length === 0) {
-        const links = await homeRoot.query('a[href*="entry"], a[href*="media"]')
-        const candidateCards = []
-        for (let i = 0; i < links.length; i++) {
-          const parent = await links[i].getParent()
-          candidateCards.push(parent || links[i])
-        }
-        cards = candidateCards
-      }
+      const cards = await collectCandidateCards(homeRoot)
 
       for (let i = 0; i < cards.length; i++) {
         const card = cards[i]
