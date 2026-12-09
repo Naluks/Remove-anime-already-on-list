@@ -6,16 +6,16 @@ function init() {
     const EXCLUDE_KEY = "exclude_anime_on_list_enabled"
     const CONTROL_SELECTOR = "[data-exclude-list-option]"
     const BTN_ID = "rw-exclude-on-list-btn"
+    const HOME_ROOT = "[data-home-screen]"
+    const END_DIVIDER = '[data-home-screen] [data-home-screen-item-divider="true"]'
 
-    let excludeOnList = $storage.get(EXCLUDE_KEY)
-    if (typeof excludeOnList !== "boolean") excludeOnList = true
+    let enabled = $storage.get(EXCLUDE_KEY)
+    if (typeof enabled !== "boolean") enabled = true
 
     let optionUnlisten = []
     let injectingModal = false
     let filteringCards = false
     let filterAgain = false
-
-    // ------------------------------------------------------------------ AniList data
 
     function normalizeTitle(str) {
       return String(str || "")
@@ -43,7 +43,7 @@ function init() {
           col.mediaListCollection ||
           (col.data && (col.data.MediaListCollection || col.data.mediaListCollection)) ||
           null
-        const lists = (mlc && mlc.lists) || []
+        const lists = (mlc && mlc.lists) || col.lists || []
         for (let i = 0; i < lists.length; i++) {
           const entries = (lists[i] && lists[i].entries) || []
           for (let j = 0; j < entries.length; j++) {
@@ -88,8 +88,6 @@ function init() {
       return false
     }
 
-    // ------------------------------------------------------------------ Carousel filtering
-
     async function extractIdFromElement(el) {
       if (!el) return ""
       const attrs = ["data-media-id", "data-id", "id", "href"]
@@ -124,42 +122,32 @@ function init() {
       return false
     }
 
-    async function collectCandidateCards(homeRoot) {
-      const explicit = await homeRoot.query(
-        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
-      )
-      if (explicit && explicit.length > 0) {
-        return explicit
-      }
-
-      // Fallback: find elements containing links or images inside home sections
-      const items = []
-      const sections = await homeRoot.query("section, [data-home-screen-item]")
-      for (let s = 0; s < sections.length; s++) {
-        const sec = sections[s]
-        const links = await sec.query("a[href]")
-        for (let l = 0; l < links.length; l++) {
-          const parent = await links[l].getParent()
-          const grandParent = parent ? await parent.getParent() : null
-          items.push(grandParent || parent || links[l])
-        }
-      }
-      return items
-    }
-
     async function runCarouselFilter() {
-      const homeRoot = await ctx.dom.queryOne("[data-home-screen]")
+      const homeRoot = await ctx.dom.queryOne(HOME_ROOT)
       if (!homeRoot) return
 
-      const sets = excludeOnList ? getListedAnimeSets() : { ids: {}, titles: [] }
-      const cards = await collectCandidateCards(homeRoot)
+      const sets = enabled ? getListedAnimeSets() : { ids: {}, titles: [] }
+      let cards = await homeRoot.query(
+        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
+      )
+
+      if (!cards || cards.length === 0) {
+        const links = await homeRoot.query('a[href*="entry"], a[href*="media"]')
+        const candidateCards = []
+        for (let i = 0; i < links.length; i++) {
+          const parent = await links[i].getParent()
+          const grandParent = parent ? await parent.getParent() : null
+          candidateCards.push(grandParent || parent || links[i])
+        }
+        cards = candidateCards
+      }
 
       for (let i = 0; i < cards.length; i++) {
         const card = cards[i]
         const cardId = await card.getAttribute("id")
         if (cardId && String(cardId).indexOf("rw-card-") === 0) continue
 
-        if (!excludeOnList) {
+        if (!enabled) {
           card.setCssText("")
           continue
         }
@@ -186,10 +174,8 @@ function init() {
       filteringCards = false
     }
 
-    // ------------------------------------------------------------------ Modal button UI
-
     function optionInnerHTML() {
-      const btnStyle = excludeOnList
+      const btnStyle = enabled
         ? "padding:0.45rem 0.9rem;border-radius:0.5rem;font-size:0.875rem;font-weight:600;cursor:pointer;background:rgba(97,82,223,0.28);color:#d6d2ff;border:1px solid rgba(97,82,223,0.5)"
         : "padding:0.45rem 0.9rem;border-radius:0.5rem;font-size:0.875rem;font-weight:600;cursor:pointer;background:rgba(255,255,255,0.06);color:#e4e4e7;border:1px solid rgba(255,255,255,0.12)"
 
@@ -199,7 +185,7 @@ function init() {
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
         "</div>" +
         '<button type="button" id="' + BTN_ID + '" style="' + btnStyle + '">' +
-        (excludeOnList ? "Enabled" : "Disabled") +
+        (enabled ? "Enabled" : "Disabled") +
         "</button>"
       )
     }
@@ -213,8 +199,8 @@ function init() {
       const btn = ctx.dom.asElement(BTN_ID)
       optionUnlisten.push(
         btn.addEventListener("click", async () => {
-          excludeOnList = !excludeOnList
-          $storage.set(EXCLUDE_KEY, excludeOnList)
+          enabled = !enabled
+          $storage.set(EXCLUDE_KEY, enabled)
           await drawModalControl(container)
           await applyCarouselExclusion()
         })
@@ -270,8 +256,6 @@ function init() {
       injectingModal = false
     }
 
-    // ------------------------------------------------------------------ Wiring
-
     ctx.dom.onReady(() => {
       injectModalButton()
       applyCarouselExclusion()
@@ -280,7 +264,7 @@ function init() {
         injectModalButton()
       })
 
-      ctx.dom.observe("[data-home-screen]", () => {
+      ctx.dom.observe(END_DIVIDER, () => {
         applyCarouselExclusion()
       })
     })
