@@ -20,16 +20,29 @@ function init() {
     function normalizeTitle(str) {
       return String(str || "")
         .toLowerCase()
+        .replace(/\b(season|part|cour)\s*\d+\b/g, " ")
         .replace(/[^a-z0-9]+/g, " ")
         .trim()
     }
 
     function getListedAnimeSets() {
       const ids = {}
-      const titles = {}
+      const titles = []
+
+      function addTitle(raw) {
+        const norm = normalizeTitle(raw)
+        if (norm && norm.length >= 2 && titles.indexOf(norm) === -1) {
+          titles.push(norm)
+        }
+      }
 
       function collectFromCollection(col) {
-        const mlc = (col && (col.MediaListCollection || col.mediaListCollection)) || null
+        if (!col) return
+        const mlc =
+          col.MediaListCollection ||
+          col.mediaListCollection ||
+          (col.data && (col.data.MediaListCollection || col.data.mediaListCollection)) ||
+          null
         const lists = (mlc && mlc.lists) || []
         for (let i = 0; i < lists.length; i++) {
           const entries = (lists[i] && lists[i].entries) || []
@@ -40,11 +53,10 @@ function init() {
               ids[String(media.id)] = true
             }
             const t = media.title || {}
-            const candidates = [t.userPreferred, t.romaji, t.english, t.native]
-            for (let k = 0; k < candidates.length; k++) {
-              const norm = normalizeTitle(candidates[k])
-              if (norm) titles[norm] = true
-            }
+            addTitle(t.userPreferred)
+            addTitle(t.romaji)
+            addTitle(t.english)
+            addTitle(t.native)
           }
         }
       }
@@ -63,6 +75,18 @@ function init() {
       }
 
       return { ids: ids, titles: titles }
+    }
+
+    function titleMatchesAny(candidateText, titleList) {
+      const norm = normalizeTitle(candidateText)
+      if (!norm || norm.length < 3) return false
+      for (let i = 0; i < titleList.length; i++) {
+        const listed = titleList[i]
+        if (norm === listed) return true
+        // Match base series name when carousel item includes season/cour/part suffixes
+        if (listed.length >= 5 && norm.indexOf(listed + " ") === 0) return true
+      }
+      return false
     }
 
     // ------------------------------------------------------------------ Carousel filtering
@@ -92,11 +116,10 @@ function init() {
         if (hrefId && sets.ids[hrefId]) return true
       }
 
-      const textNodes = await card.query("p, h2, h3, h4, span, a")
+      const textNodes = await card.query("p, h2, h3, h4, span, a, div")
       for (let i = 0; i < textNodes.length; i++) {
         const rawText = await textNodes[i].getText()
-        const norm = normalizeTitle(rawText)
-        if (norm && sets.titles[norm]) return true
+        if (titleMatchesAny(rawText, sets.titles)) return true
       }
 
       return false
@@ -106,14 +129,25 @@ function init() {
       const homeRoot = await ctx.dom.queryOne("[data-home-screen]")
       if (!homeRoot) return
 
-      const sets = excludeOnList ? getListedAnimeSets() : { ids: {}, titles: {} }
-      const cards = await homeRoot.query(
+      const sets = excludeOnList ? getListedAnimeSets() : { ids: {}, titles: [] }
+
+      // Look for explicit card selectors first, and also check elements containing entry/media links
+      let cards = await homeRoot.query(
         '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
       )
 
+      if (!cards || cards.length === 0) {
+        const links = await homeRoot.query('a[href*="entry"], a[href*="media"]')
+        const candidateCards = []
+        for (let i = 0; i < links.length; i++) {
+          const parent = await links[i].getParent()
+          candidateCards.push(parent || links[i])
+        }
+        cards = candidateCards
+      }
+
       for (let i = 0; i < cards.length; i++) {
         const card = cards[i]
-        // Do not filter cards inside the Recently Watched plugin row
         const cardId = await card.getAttribute("id")
         if (cardId && String(cardId).indexOf("rw-card-") === 0) continue
 
@@ -246,6 +280,7 @@ function init() {
     ctx.dom.onMainTabReady(() => {
       injectingModal = false
       filteringCards = false
+      applyCarouselExclusion()
     })
 
     ctx.screen.onNavigate((e) => {
