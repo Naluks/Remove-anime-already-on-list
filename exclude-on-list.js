@@ -6,6 +6,7 @@ function init() {
     const EXCLUDE_KEY = "exclude_anime_on_list_enabled"
     const CONTROL_SELECTOR = "[data-exclude-list-option]"
     const BTN_ID = "rw-exclude-on-list-btn"
+    const SYNC_BTN_ID = "rw-sync-anilist-btn"
     const HOME_ROOT = "[data-home-screen]"
     const END_DIVIDER = '[data-home-screen] [data-home-screen-item-divider="true"]'
 
@@ -93,6 +94,16 @@ function init() {
       }
 
       return { ids: ids, titles: titles }
+    }
+
+    function syncAniListCollection() {
+      try {
+        if (typeof $anilist !== "undefined" && typeof $anilist.refreshAnimeCollection === "function") {
+          $anilist.refreshAnimeCollection()
+        }
+      } catch (err) {
+        console.error("Failed to sync AniList collection:", err)
+      }
     }
 
     function titleMatchesAny(candidateText, titleList) {
@@ -225,10 +236,17 @@ function init() {
         ? "padding:0.45rem 0.9rem;border-radius:0.5rem;font-size:0.875rem;font-weight:600;cursor:pointer;background:rgba(97,82,223,0.28);color:#d6d2ff;border:1px solid rgba(97,82,223,0.5)"
         : "padding:0.45rem 0.9rem;border-radius:0.5rem;font-size:0.875rem;font-weight:600;cursor:pointer;background:rgba(255,255,255,0.06);color:#e4e4e7;border:1px solid rgba(255,255,255,0.12)"
 
+      const syncBtnStyle =
+        "display:inline-flex;align-items:center;padding:0.1rem 0.45rem;border-radius:0.35rem;font-size:0.75rem;line-height:1.2;font-weight:500;cursor:pointer;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
+
       return (
         '<div style="flex:1">' +
         '<div style="font-size:0.875rem;font-weight:600;color:#fff">Exclude anime on list</div>' +
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
+        '<p style="display:flex;align-items:center;gap:0.4rem;font-size:0.75rem;opacity:0.75;margin-top:0.3rem">' +
+        "<span>anilist account:</span>" +
+        '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">Sync</button>' +
+        "</p>" +
         "</div>" +
         '<button type="button" id="' + BTN_ID + '" style="' + btnStyle + '">' +
         (enabled ? "Enabled" : "Disabled") +
@@ -248,6 +266,14 @@ function init() {
           enabled = !enabled
           $storage.set(EXCLUDE_KEY, enabled)
           await drawModalControl(container)
+          await applyCarouselExclusion()
+        })
+      )
+
+      const syncBtn = ctx.dom.asElement(SYNC_BTN_ID)
+      optionUnlisten.push(
+        syncBtn.addEventListener("click", async () => {
+          syncAniListCollection()
           await applyCarouselExclusion()
         })
       )
