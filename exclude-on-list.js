@@ -13,6 +13,8 @@
  *  - The control row is built once with ctx.dom.createElement() and updated with
  *    setText()/setCssText(). It is never re-rendered with setInnerHTML(), so the
  *    click listeners stay attached.
+ *  - The whole plugin lives inside the $ui.register callback: Seanime runs that
+ *    callback in its own VM, so nothing declared outside it is visible there.
  *  - Data comes from $anilist.getRawAnimeCollection() / getAnimeCollection()
  *    (every list, custom lists included). No AniList token is needed.
  *  - The account name comes from $database.anilist.getUsername().
@@ -21,6 +23,9 @@
  */
 
 function init() {
+  // NOTE: Seanime serializes this callback and runs it in a separate VM, so
+  // everything it uses (state, helpers, constants) MUST be defined inside it.
+  $ui.register(function (ctx) {
   var EXCLUDE_KEY = "exclude_anime_on_list_enabled"
   var LAST_SYNC_KEY = "exclude_anime_on_list_last_sync"
   var ACCOUNT_NAME_KEY = "exclude_anime_on_list_account_name"
@@ -214,27 +219,10 @@ function init() {
 
   loadState()
 
-  // Whenever Seanime itself fetches the collection, refresh our cache for free.
-  try {
-    if (typeof $app !== "undefined" && typeof $app.onGetAnimeCollection === "function") {
-      $app.onGetAnimeCollection(function (e) {
-        try {
-          if (e && e.animeCollection) {
-            if (ingestCollections([e.animeCollection]) > 0) {
-              state.lastPullAt = Date.now()
-            }
-          }
-        } catch (err) {}
-        e.next()
-      })
-    }
-  } catch (e) {}
-
   // ---------------------------------------------------------------------------
   // UI
   // ---------------------------------------------------------------------------
 
-  $ui.register(function (ctx) {
     var CONTROL_ATTR = "data-exclude-list-option"
     var CONTROL_SELECTOR = "[" + CONTROL_ATTR + "]"
     var DIALOG_SELECTOR = '[role="dialog"]'
