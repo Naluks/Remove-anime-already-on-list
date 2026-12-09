@@ -17,6 +17,8 @@ function init() {
     let filteringCards = false
     let filterAgain = false
 
+    // ------------------------------------------------------------------ AniList data
+
     function normalizeTitle(str) {
       return String(str || "")
         .toLowerCase()
@@ -51,6 +53,9 @@ function init() {
             if (!media) continue
             if (media.id !== undefined && media.id !== null) {
               ids[String(media.id)] = true
+            }
+            if (media.idMal !== undefined && media.idMal !== null) {
+              ids[String(media.idMal)] = true
             }
             const t = media.title || {}
             addTitle(t.userPreferred)
@@ -88,6 +93,8 @@ function init() {
       return false
     }
 
+    // ------------------------------------------------------------------ Carousel filtering
+
     async function extractIdFromElement(el) {
       if (!el) return ""
       const attrs = ["data-media-id", "data-id", "id", "href"]
@@ -122,25 +129,35 @@ function init() {
       return false
     }
 
+    async function collectCandidateCards(homeRoot) {
+      const explicit = await homeRoot.query(
+        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
+      )
+      if (explicit && explicit.length > 0) {
+        return explicit
+      }
+
+      const items = []
+      const sections = await homeRoot.query("section, [data-home-screen-item]")
+      for (let s = 0; s < sections.length; s++) {
+        const sec = sections[s]
+        const links = await sec.query('a[href], img')
+        for (let l = 0; l < links.length; l++) {
+          const p1 = await links[l].getParent()
+          const p2 = p1 ? await p1.getParent() : null
+          const p3 = p2 ? await p2.getParent() : null
+          items.push(p3 || p2 || p1 || links[l])
+        }
+      }
+      return items
+    }
+
     async function runCarouselFilter() {
       const homeRoot = await ctx.dom.queryOne(HOME_ROOT)
       if (!homeRoot) return
 
       const sets = enabled ? getListedAnimeSets() : { ids: {}, titles: [] }
-      let cards = await homeRoot.query(
-        '[data-media-card], [data-media-entry-card], [class*="MediaEntryCard"], [class*="AnimeCard"], .swiper-slide'
-      )
-
-      if (!cards || cards.length === 0) {
-        const links = await homeRoot.query('a[href*="entry"], a[href*="media"]')
-        const candidateCards = []
-        for (let i = 0; i < links.length; i++) {
-          const parent = await links[i].getParent()
-          const grandParent = parent ? await parent.getParent() : null
-          candidateCards.push(grandParent || parent || links[i])
-        }
-        cards = candidateCards
-      }
+      const cards = await collectCandidateCards(homeRoot)
 
       for (let i = 0; i < cards.length; i++) {
         const card = cards[i]
@@ -148,12 +165,19 @@ function init() {
         if (cardId && String(cardId).indexOf("rw-card-") === 0) continue
 
         if (!enabled) {
+          card.removeAttribute("data-rw-hidden")
           card.setCssText("")
           continue
         }
 
         const matched = await isCardOnUserList(card, sets)
-        card.setCssText(matched ? "display: none !important;" : "")
+        if (matched) {
+          card.setAttribute("data-rw-hidden", "true")
+          card.setCssText("display: none !important;")
+        } else {
+          card.removeAttribute("data-rw-hidden")
+          card.setCssText("")
+        }
       }
     }
 
@@ -173,6 +197,8 @@ function init() {
       }
       filteringCards = false
     }
+
+    // ------------------------------------------------------------------ Modal button UI
 
     function optionInnerHTML() {
       const btnStyle = enabled
@@ -256,6 +282,8 @@ function init() {
       injectingModal = false
     }
 
+    // ------------------------------------------------------------------ Wiring
+
     ctx.dom.onReady(() => {
       injectModalButton()
       applyCarouselExclusion()
@@ -280,5 +308,11 @@ function init() {
         ctx.setTimeout(() => applyCarouselExclusion(), 500)
       }
     })
+
+    ctx.setInterval(() => {
+      if (enabled) {
+        applyCarouselExclusion()
+      }
+    }, 1500)
   })
 }
