@@ -10,15 +10,18 @@ function init() {
     const HOME_ROOT = "[data-home-screen]"
     const END_DIVIDER = '[data-home-screen] [data-home-screen-item-divider="true"]'
 
-    let enabled = $storage.get(EXCLUDE_KEY)
-    if (typeof enabled !== "boolean") enabled = true
+    let enabled = true
+    try {
+      const saved = $storage.get(EXCLUDE_KEY)
+      if (typeof saved === "boolean") enabled = saved
+    } catch (e) {
+      enabled = true
+    }
 
     let optionUnlisten = []
     let injectingModal = false
     let filteringCards = false
     let filterAgain = false
-
-    // ------------------------------------------------------------------ AniList data
 
     function normalizeTitle(str) {
       return String(str || "")
@@ -118,8 +121,6 @@ function init() {
       }
       return false
     }
-
-    // ------------------------------------------------------------------ Carousel filtering
 
     async function extractIdFromElement(el) {
       if (!el) return ""
@@ -230,8 +231,6 @@ function init() {
       filteringCards = false
     }
 
-    // ------------------------------------------------------------------ Modal button UI
-
     function optionInnerHTML() {
       const btnStyle = enabled
         ? "padding:0.45rem 0.9rem;border-radius:0.5rem;font-size:0.875rem;font-weight:600;cursor:pointer;background:rgba(97,82,223,0.28);color:#d6d2ff;border:1px solid rgba(97,82,223,0.5)"
@@ -255,29 +254,52 @@ function init() {
       )
     }
 
+    async function bindButton(id, container, onPress) {
+      let el = await ctx.dom.queryOne("#" + id)
+      if (!el && typeof ctx.dom.asElement === "function") {
+        try {
+          el = ctx.dom.asElement(id)
+        } catch (e) {
+          el = null
+        }
+      }
+      if (!el || typeof el.addEventListener !== "function") return
+
+      const stop = el.addEventListener("click", async () => {
+        try {
+          await onPress()
+          await drawModalControl(container)
+        } catch (err) {
+          console.error("Button click error (" + id + "):", err)
+        }
+      })
+      if (typeof stop === "function") optionUnlisten.push(stop)
+    }
+
     async function drawModalControl(container) {
-      optionUnlisten.forEach((stop) => stop())
+      for (let i = 0; i < optionUnlisten.length; i++) {
+        try {
+          optionUnlisten[i]()
+        } catch (e) {}
+      }
       optionUnlisten = []
 
       container.setInnerHTML(optionInnerHTML())
 
-      const btn = ctx.dom.asElement(BTN_ID)
-      optionUnlisten.push(
-        btn.addEventListener("click", async () => {
+      ctx.setTimeout(async () => {
+        await bindButton(BTN_ID, container, async () => {
           enabled = !enabled
-          $storage.set(EXCLUDE_KEY, enabled)
-          await drawModalControl(container)
+          try {
+            $storage.set(EXCLUDE_KEY, enabled)
+          } catch (e) {}
           await applyCarouselExclusion(false)
         })
-      )
 
-      const syncBtn = ctx.dom.asElement(SYNC_BTN_ID)
-      optionUnlisten.push(
-        syncBtn.addEventListener("click", async () => {
+        await bindButton(SYNC_BTN_ID, container, async () => {
           syncAniListCollection()
           await applyCarouselExclusion(true)
         })
-      )
+      }, 60)
     }
 
     async function injectModalButton() {
@@ -329,8 +351,6 @@ function init() {
       injectingModal = false
     }
 
-    // ------------------------------------------------------------------ Wiring
-
     ctx.dom.onReady(() => {
       injectModalButton()
       applyCarouselExclusion(false)
@@ -352,14 +372,8 @@ function init() {
 
     ctx.screen.onNavigate((e) => {
       if (e.pathname === "/") {
-        ctx.setTimeout(() => applyCarouselExclusion(false), 500)
+        ctx.setTimeout(() => applyCarouselExclusion(false), 400)
       }
     })
-
-    ctx.setInterval(() => {
-      if (enabled) {
-        applyCarouselExclusion(false)
-      }
-    }, 1500)
   })
 }
