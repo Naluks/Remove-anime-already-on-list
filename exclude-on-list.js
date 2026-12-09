@@ -32,10 +32,31 @@ function init() {
       const titles = []
 
       function addTitle(raw) {
+        if (!raw) return
+        if (Array.isArray(raw)) {
+          for (let i = 0; i < raw.length; i++) addTitle(raw[i])
+          return
+        }
         const norm = normalizeTitle(raw)
         if (norm && norm.length >= 2 && titles.indexOf(norm) === -1) {
           titles.push(norm)
         }
+      }
+
+      function addMedia(media) {
+        if (!media) return
+        if (media.id !== undefined && media.id !== null) {
+          ids[String(media.id)] = true
+        }
+        if (media.idMal !== undefined && media.idMal !== null) {
+          ids[String(media.idMal)] = true
+        }
+        const t = media.title || {}
+        addTitle(t.userPreferred)
+        addTitle(t.romaji)
+        addTitle(t.english)
+        addTitle(t.native)
+        addTitle(media.synonyms)
       }
 
       function collectFromCollection(col) {
@@ -44,24 +65,16 @@ function init() {
           col.MediaListCollection ||
           col.mediaListCollection ||
           (col.data && (col.data.MediaListCollection || col.data.mediaListCollection)) ||
-          null
-        const lists = (mlc && mlc.lists) || col.lists || []
+          col
+        const lists = (mlc && mlc.lists) || []
         for (let i = 0; i < lists.length; i++) {
           const entries = (lists[i] && lists[i].entries) || []
           for (let j = 0; j < entries.length; j++) {
-            const media = entries[j] && entries[j].media
-            if (!media) continue
-            if (media.id !== undefined && media.id !== null) {
-              ids[String(media.id)] = true
+            const entry = entries[j]
+            addMedia(entry && entry.media)
+            if (entry && entry.id !== undefined && entry.id !== null) {
+              ids[String(entry.id)] = true
             }
-            if (media.idMal !== undefined && media.idMal !== null) {
-              ids[String(media.idMal)] = true
-            }
-            const t = media.title || {}
-            addTitle(t.userPreferred)
-            addTitle(t.romaji)
-            addTitle(t.english)
-            addTitle(t.native)
           }
         }
       }
@@ -89,6 +102,7 @@ function init() {
         const listed = titleList[i]
         if (norm === listed) return true
         if (listed.length >= 5 && norm.indexOf(listed + " ") === 0) return true
+        if (norm.length >= 5 && listed.indexOf(norm + " ") === 0) return true
       }
       return false
     }
@@ -120,6 +134,12 @@ function init() {
         if (hrefId && sets.ids[hrefId]) return true
       }
 
+      const imgs = await card.query("img")
+      for (let i = 0; i < imgs.length; i++) {
+        const alt = await imgs[i].getAttribute("alt")
+        if (alt && titleMatchesAny(alt, sets.titles)) return true
+      }
+
       const textNodes = await card.query("p, h2, h3, h4, span, a, div")
       for (let i = 0; i < textNodes.length; i++) {
         const rawText = await textNodes[i].getText()
@@ -141,7 +161,7 @@ function init() {
       const sections = await homeRoot.query("section, [data-home-screen-item]")
       for (let s = 0; s < sections.length; s++) {
         const sec = sections[s]
-        const links = await sec.query('a[href], img')
+        const links = await sec.query("a[href], img")
         for (let l = 0; l < links.length; l++) {
           const p1 = await links[l].getParent()
           const p2 = p1 ? await p1.getParent() : null
@@ -173,7 +193,7 @@ function init() {
         const matched = await isCardOnUserList(card, sets)
         if (matched) {
           card.setAttribute("data-rw-hidden", "true")
-          card.setCssText("display: none !important;")
+          card.setCssText("display: none !important; visibility: hidden;")
         } else {
           card.removeAttribute("data-rw-hidden")
           card.setCssText("")
