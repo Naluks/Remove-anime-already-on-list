@@ -15,10 +15,10 @@ A Seanime UI plugin that adds an **Exclude anime on list** toggle inside the **C
 2. Click **Add extensions** (install from URL) and paste the manifest URL:
 
    ```
-   https://raw.githubusercontent.com/Naluks/Recently-watched-seanime/main/exclude-anime-on-list.json
+   https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-anime-on-list.json
    ```
 
-3. Click **Find**, then **Install**, and approve the requested permissions (`storage`, `anilist`).
+3. Click **Find**, then **Install**, and approve the requested permissions (`storage`, `anilist`, `database`).
 
 ## Usage
 
@@ -28,5 +28,6 @@ A Seanime UI plugin that adds an **Exclude anime on list** toggle inside the **C
 
 ## Good to Know
 
-- **AniList Sync:** Exclusion checks your synced AniList lists in Seanime. If you recently added or updated an entry on AniList, refresh your AniList collection in Seanime so the plugin picks up the latest list state.
+- **AniList Sync:** The plugin refreshes your lists automatically (at most once a minute, and whenever Seanime reloads your collection). The **Sync** button in the dialog forces an immediate refresh.
+- **Account name:** Shown after `anilist account:` and read from the account linked in Seanime. No AniList token is requested.
 - **UI Structure Dependency:** Because Seanime does not provide a native plugin API for filtering built-in Home carousels, this plugin injects into the DOM structure of the **Configure Anime Carousel** dialog and Home screen carousels. Future Seanime UI updates may require selector adjustments.
