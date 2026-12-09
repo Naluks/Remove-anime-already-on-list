@@ -8,7 +8,7 @@ function init() {
   const CACHED_IDS_KEY = "exclude_anime_on_list_ids"
   const CACHED_TITLES_KEY = "exclude_anime_on_list_titles"
 
-  function normTitle(str) {
+  function normalizeTitle(str) {
     return String(str || "")
       .toLowerCase()
       .replace(/\b(season|part|cour)\s*\d+\b/g, " ")
@@ -16,8 +16,37 @@ function init() {
       .trim()
   }
 
-  function saveCollectionToStorage(col) {
+  function extractUserName(obj) {
+    if (!obj || typeof obj !== "object") return ""
+    const mlc =
+      obj.MediaListCollection ||
+      obj.mediaListCollection ||
+      (obj.data && (obj.data.MediaListCollection || obj.data.mediaListCollection)) ||
+      null
+
+    const candidates = [
+      obj.user && (obj.user.name || obj.user.username),
+      obj.viewer && (obj.viewer.name || obj.viewer.username),
+      obj.Viewer && (obj.Viewer.name || obj.Viewer.username),
+      mlc && mlc.user && (mlc.user.name || mlc.user.username),
+      obj.username,
+    ]
+    for (let i = 0; i < candidates.length; i++) {
+      if (candidates[i]) return String(candidates[i]).trim()
+    }
+    return ""
+  }
+
+  function storeCollection(col) {
     if (!col || typeof col !== "object") return 0
+
+    const foundUser = extractUserName(col)
+    if (foundUser) {
+      try {
+        $storage.set(ACCOUNT_NAME_KEY, foundUser)
+      } catch (e) {}
+    }
+
     const mlc =
       col.MediaListCollection ||
       col.mediaListCollection ||
@@ -25,7 +54,7 @@ function init() {
       col
 
     const lists = (mlc && mlc.lists) || []
-    if (!lists.length) return 0
+    if (!Array.isArray(lists) || lists.length === 0) return 0
 
     const ids = {}
     const titles = []
@@ -36,22 +65,24 @@ function init() {
         for (let i = 0; i < raw.length; i++) pushTitle(raw[i])
         return
       }
-      const n = normTitle(raw)
-      if (n && n.length >= 2 && titles.indexOf(n) === -1) {
-        titles.push(n)
+      const norm = normalizeTitle(raw)
+      if (norm && norm.length >= 2 && titles.indexOf(norm) === -1) {
+        titles.push(norm)
       }
     }
 
-    let count = 0
+    let entryCount = 0
     for (let i = 0; i < lists.length; i++) {
       const entries = (lists[i] && lists[i].entries) || []
       for (let j = 0; j < entries.length; j++) {
         const entry = entries[j]
         const media = entry && entry.media
         if (!media) continue
-        count++
+        entryCount++
+
         if (media.id !== undefined && media.id !== null) ids[String(media.id)] = true
         if (media.idMal !== undefined && media.idMal !== null) ids[String(media.idMal)] = true
+
         const t = media.title || {}
         pushTitle(t.userPreferred)
         pushTitle(t.romaji)
@@ -61,46 +92,27 @@ function init() {
       }
     }
 
-    const userName =
-      (mlc && mlc.user && (mlc.user.name || mlc.user.username)) ||
-      (col.user && (col.user.name || col.user.username)) ||
-      ""
-    if (userName) {
-      try { $storage.set(ACCOUNT_NAME_KEY, String(userName)) } catch (e) {}
-    }
-
-    if (count > 0) {
+    if (entryCount > 0) {
       try {
         $storage.set(CACHED_IDS_KEY, ids)
         $storage.set(CACHED_TITLES_KEY, titles)
       } catch (e) {}
     }
-    return count
+
+    return entryCount
   }
 
-  // Capture AniList collection whenever Seanime loads or refreshes it
+  // Capture collection whenever Seanime fetches or refreshes it
   try {
-    if (typeof $app !== "undefined") {
-      if (typeof $app.onGetAnimeCollection === "function") {
-        $app.onGetAnimeCollection((e) => {
-          try {
-            if (e && e.animeCollection) {
-              saveCollectionToStorage(e.animeCollection)
-            }
-          } catch (err) {}
-          e.next()
-        })
-      }
-      if (typeof $app.onGetRawAnimeCollection === "function") {
-        $app.onGetRawAnimeCollection((e) => {
-          try {
-            if (e && e.animeCollection) {
-              saveCollectionToStorage(e.animeCollection)
-            }
-          } catch (err) {}
-          e.next()
-        })
-      }
+    if (typeof $app !== "undefined" && typeof $app.onGetAnimeCollection === "function") {
+      $app.onGetAnimeCollection((e) => {
+        try {
+          if (e && e.animeCollection) {
+            storeCollection(e.animeCollection)
+          }
+        } catch (err) {}
+        if (e && typeof e.next === "function") e.next()
+      })
     }
   } catch (e) {}
 
@@ -136,7 +148,7 @@ function init() {
     let filteringCards = false
     let filterAgain = false
 
-    function readSavedSets() {
+    function loadSets() {
       let ids = {}
       let titles = []
       try {
@@ -150,8 +162,8 @@ function init() {
       return { ids: ids, titles: titles }
     }
 
-    async function fetchFromLocalSeanimeApi(forceRefresh) {
-      // 1. Try $anilist directly first
+    function pullAniListData(forceRefresh) {
+      let total = 0
       try {
         if (typeof $anilist !== "undefined") {
           if (forceRefresh && typeof $anilist.refreshAnimeCollection === "function") {
@@ -159,58 +171,38 @@ function init() {
           }
           if (typeof $anilist.getAnimeCollection === "function") {
             const c1 = $anilist.getAnimeCollection(forceRefresh === true)
-            saveCollectionToStorage(c1)
+            total += storeCollection(c1)
           }
           if (typeof $anilist.getRawAnimeCollection === "function") {
             const c2 = $anilist.getRawAnimeCollection(forceRefresh === true)
-            saveCollectionToStorage(c2)
+            const rawCount = storeCollection(c2)
+            if (rawCount > total) total = rawCount
           }
         }
-      } catch (e) {}
-
-      // 2. Also query Seanime's local backend status + AniList collection endpoints via ctx.fetch
-      if (typeof ctx.fetch === "function") {
-        try {
-          const statusRes = await ctx.fetch("/api/v1/status")
-          if (statusRes && statusRes.ok) {
-            const statusJson = await statusRes.json()
-            const u = statusJson && statusJson.user
-            const name =
-              (u && u.viewer && (u.viewer.name || u.viewer.username)) ||
-              (u && (u.name || u.username)) ||
-              ""
-            if (name) {
-              accountName = String(name)
-              try { $storage.set(ACCOUNT_NAME_KEY, accountName) } catch (e) {}
-            }
-          }
-        } catch (e) {}
-
-        try {
-          const colRes = await ctx.fetch("/api/v1/anilist/collection", {
-            method: forceRefresh ? "POST" : "GET",
-          })
-          if (colRes && colRes.ok) {
-            const colJson = await colRes.json()
-            saveCollectionToStorage(colJson)
-          }
-        } catch (e) {}
+      } catch (err) {
+        console.error("AniList pull error:", err)
       }
 
-      const sets = readSavedSets()
-      const total = Object.keys(sets.ids).length
+      const sets = loadSets()
+      const count = Object.keys(sets.ids).length
+      if (count > total) total = count
+
       const now = new Date()
       const hh = String(now.getHours())
       const mm = String(now.getMinutes())
       const padH = hh.length === 1 ? "0" + hh : hh
       const padM = mm.length === 1 ? "0" + mm : mm
-      lastSyncText = total > 0 ? "synced (" + total + " anime) " + padH + ":" + padM : "0 anime found"
-      try { $storage.set(LAST_SYNC_KEY, lastSyncText) } catch (e) {}
+
+      lastSyncText = total > 0 ? "synced (" + total + ") " + padH + ":" + padM : "synced " + padH + ":" + padM
+      try {
+        $storage.set(LAST_SYNC_KEY, lastSyncText)
+      } catch (e) {}
+
       return sets
     }
 
     function titleMatchesAny(candidateText, titleList) {
-      const norm = normTitle(candidateText)
+      const norm = normalizeTitle(candidateText)
       if (!norm || norm.length < 3) return false
       for (let i = 0; i < titleList.length; i++) {
         const listed = titleList[i]
@@ -282,13 +274,13 @@ function init() {
       return items
     }
 
-    async function runCarouselFilter() {
+    async function runCarouselFilter(forceRefresh) {
       const homeRoot = await ctx.dom.queryOne(HOME_ROOT)
       if (!homeRoot) return
 
-      let sets = readSavedSets()
-      if (enabled && Object.keys(sets.ids).length === 0) {
-        sets = await fetchFromLocalSeanimeApi(false)
+      let sets = loadSets()
+      if (enabled && (forceRefresh || Object.keys(sets.ids).length === 0)) {
+        sets = pullAniListData(forceRefresh)
       }
 
       const cards = await collectCandidateCards(homeRoot)
@@ -315,7 +307,7 @@ function init() {
       }
     }
 
-    async function applyCarouselExclusion() {
+    async function applyCarouselExclusion(forceRefresh) {
       if (filteringCards) {
         filterAgain = true
         return
@@ -324,7 +316,7 @@ function init() {
       try {
         do {
           filterAgain = false
-          await runCarouselFilter()
+          await runCarouselFilter(forceRefresh)
         } while (filterAgain)
       } catch (e) {
         console.error("Failed to filter home carousel cards:", e)
@@ -340,7 +332,7 @@ function init() {
       const syncBtnStyle =
         "display:inline-flex;align-items:center;padding:0.1rem 0.45rem;border-radius:0.35rem;font-size:0.75rem;line-height:1.2;font-weight:500;cursor:pointer;background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
 
-      const accountLabel = accountName ? " " + accountName : ""
+      const accountPart = accountName ? " " + accountName : ""
       const statusNote = lastSyncText
         ? '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0.65">' + lastSyncText + "</span>"
         : '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0"></span>'
@@ -350,7 +342,7 @@ function init() {
         '<div style="font-size:0.875rem;font-weight:600;color:#fff">Exclude anime on list</div>' +
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
         '<p style="display:flex;align-items:center;gap:0.4rem;font-size:0.75rem;opacity:0.75;margin-top:0.3rem">' +
-        "<span>anilist account:" + accountLabel + "</span>" +
+        "<span>anilist account:" + accountPart + "</span>" +
         '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">' +
         (isSyncing ? "Syncing..." : "Sync") +
         "</button>" +
@@ -393,16 +385,18 @@ function init() {
         await bindButton(BTN_ID, container, async () => {
           enabled = !enabled
           try { $storage.set(EXCLUDE_KEY, enabled) } catch (e) {}
-          await applyCarouselExclusion()
+          await applyCarouselExclusion(false)
         })
 
         await bindButton(SYNC_BTN_ID, container, async () => {
           isSyncing = true
           await drawModalControl(container)
-          await fetchFromLocalSeanimeApi(true)
-          isSyncing = false
-          await drawModalControl(container)
-          await applyCarouselExclusion()
+          pullAniListData(true)
+          ctx.setTimeout(async () => {
+            isSyncing = false
+            await drawModalControl(container)
+            await applyCarouselExclusion(true)
+          }, 400)
         })
       }, 60)
     }
@@ -456,29 +450,29 @@ function init() {
       injectingModal = false
     }
 
-    ctx.dom.onReady(async () => {
-      await fetchFromLocalSeanimeApi(false)
+    ctx.dom.onReady(() => {
+      pullAniListData(false)
       injectModalButton()
-      applyCarouselExclusion()
+      applyCarouselExclusion(false)
 
       ctx.dom.observe('[role="dialog"]', () => {
         injectModalButton()
       })
 
       ctx.dom.observe(END_DIVIDER, () => {
-        applyCarouselExclusion()
+        applyCarouselExclusion(false)
       })
     })
 
     ctx.dom.onMainTabReady(() => {
       injectingModal = false
       filteringCards = false
-      applyCarouselExclusion()
+      applyCarouselExclusion(false)
     })
 
     ctx.screen.onNavigate((e) => {
       if (e.pathname === "/") {
-        ctx.setTimeout(() => applyCarouselExclusion(), 400)
+        ctx.setTimeout(() => applyCarouselExclusion(false), 400)
       }
     })
   })
