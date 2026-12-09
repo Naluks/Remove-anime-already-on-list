@@ -1,7 +1,7 @@
 {
   "id": "exclude-anime-on-list",
   "name": "Exclude Anime on List",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "manifestURI": "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-anime-on-list.json",
   "language": "javascript",
   "type": "plugin",
@@ -9,7 +9,7 @@
   "author": "Naluks",
   "icon": "",
   "website": "https://github.com/Naluks/Remove-anime-already-on-list",
-  "readme": "",
+  "readme": "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/README.md",
   "notes": "Uses your AniList collection lists (watching, planning, completed, dropped, paused, and custom lists).",
   "lang": "multi",
   "payloadURI": "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-on-list.js",
