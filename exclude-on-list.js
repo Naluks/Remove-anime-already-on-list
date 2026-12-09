@@ -8,6 +8,25 @@ function init() {
   const CACHED_IDS_KEY = "exclude_anime_on_list_ids"
   const CACHED_TITLES_KEY = "exclude_anime_on_list_titles"
 
+  const ANILIST_LIST_QUERY = [
+    "query ($userName: String) {",
+    "  Viewer { id name }",
+    "  MediaListCollection(userName: $userName, type: ANIME) {",
+    "    user { id name }",
+    "    lists {",
+    "      entries {",
+    "        media {",
+    "          id",
+    "          idMal",
+    "          synonyms",
+    "          title { userPreferred romaji english native }",
+    "        }",
+    "      }",
+    "    }",
+    "  }",
+    "}",
+  ].join("\n")
+
   function normalizeTitle(str) {
     return String(str || "")
       .toLowerCase()
@@ -16,20 +35,83 @@ function init() {
       .trim()
   }
 
+  function findAniListToken() {
+    try {
+      if (typeof $anilist !== "undefined") {
+        const anilistTokenKeys = ["getToken", "getAccessToken", "token", "accessToken"]
+        for (let i = 0; i < anilistTokenKeys.length; i++) {
+          const val = $anilist[anilistTokenKeys[i]]
+          if (typeof val === "function") {
+            const res = val()
+            if (typeof res === "string" && res.trim()) return res.trim()
+          } else if (typeof val === "string" && val.trim()) {
+            return val.trim()
+          }
+        }
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof $database !== "undefined") {
+        const dbKeys = [
+          "anilist_token",
+          "anilistToken",
+          "token",
+          "access_token",
+          "accessToken",
+          "account",
+          "user",
+          "settings",
+        ]
+        for (let i = 0; i < dbKeys.length; i++) {
+          const k = dbKeys[i]
+          let item = null
+          if (typeof $database.get === "function") {
+            item = $database.get(k)
+          } else if (typeof $database.find === "function") {
+            item = $database.find(k)
+          }
+          if (!item) continue
+          if (typeof item === "string" && item.trim().length > 20) {
+            return item.trim()
+          }
+          if (typeof item === "object") {
+            const candidate =
+              item.token ||
+              item.accessToken ||
+              item.access_token ||
+              item.jwtToken ||
+              (item.anilist && (item.anilist.token || item.anilist.accessToken)) ||
+              ""
+            if (typeof candidate === "string" && candidate.trim()) {
+              return candidate.trim()
+            }
+          }
+        }
+      }
+    } catch (e) {}
+
+    return ""
+  }
+
   function extractUserName(obj) {
     if (!obj || typeof obj !== "object") return ""
+    const dataObj = obj.data || obj
     const mlc =
+      dataObj.MediaListCollection ||
+      dataObj.mediaListCollection ||
       obj.MediaListCollection ||
       obj.mediaListCollection ||
-      (obj.data && (obj.data.MediaListCollection || obj.data.mediaListCollection)) ||
       null
 
     const candidates = [
-      obj.user && (obj.user.name || obj.user.username),
-      obj.viewer && (obj.viewer.name || obj.viewer.username),
+      dataObj.Viewer && (dataObj.Viewer.name || dataObj.Viewer.username),
       obj.Viewer && (obj.Viewer.name || obj.Viewer.username),
       mlc && mlc.user && (mlc.user.name || mlc.user.username),
-      obj.username,
+      dataObj.user && (dataObj.user.name || dataObj.user.username),
+      obj.user && (obj.user.name || obj.user.username),
+      dataObj.viewer && (dataObj.viewer.name || dataObj.viewer.username),
+      obj.viewer && (obj.viewer.name || obj.viewer.username),
     ]
     for (let i = 0; i < candidates.length; i++) {
       if (candidates[i]) return String(candidates[i]).trim()
@@ -47,10 +129,12 @@ function init() {
       } catch (e) {}
     }
 
+    const dataObj = col.data || col
     const mlc =
+      dataObj.MediaListCollection ||
+      dataObj.mediaListCollection ||
       col.MediaListCollection ||
       col.mediaListCollection ||
-      (col.data && (col.data.MediaListCollection || col.data.mediaListCollection)) ||
       col
 
     const lists = (mlc && mlc.lists) || []
@@ -102,7 +186,32 @@ function init() {
     return entryCount
   }
 
-  // Capture collection whenever Seanime fetches or refreshes it
+  function queryAniListWithToken(token) {
+    if (!token || typeof $anilist === "undefined" || typeof $anilist.customQuery !== "function") {
+      return 0
+    }
+    try {
+      const firstRes = $anilist.customQuery(
+        { query: ANILIST_LIST_QUERY, variables: {} },
+        token
+      )
+      let total = storeCollection(firstRes)
+      const viewerName = extractUserName(firstRes)
+      if (viewerName) {
+        const userRes = $anilist.customQuery(
+          { query: ANILIST_LIST_QUERY, variables: { userName: viewerName } },
+          token
+        )
+        const userCount = storeCollection(userRes)
+        if (userCount > total) total = userCount
+      }
+      return total
+    } catch (err) {
+      console.error("AniList customQuery error:", err)
+      return 0
+    }
+  }
+
   try {
     if (typeof $app !== "undefined" && typeof $app.onGetAnimeCollection === "function") {
       $app.onGetAnimeCollection((e) => {
@@ -169,14 +278,19 @@ function init() {
           if (forceRefresh && typeof $anilist.refreshAnimeCollection === "function") {
             $anilist.refreshAnimeCollection()
           }
+          const token = findAniListToken()
+          if (token) {
+            total += queryAniListWithToken(token)
+          }
           if (typeof $anilist.getAnimeCollection === "function") {
             const c1 = $anilist.getAnimeCollection(forceRefresh === true)
-            total += storeCollection(c1)
+            const n1 = storeCollection(c1)
+            if (n1 > total) total = n1
           }
           if (typeof $anilist.getRawAnimeCollection === "function") {
             const c2 = $anilist.getRawAnimeCollection(forceRefresh === true)
-            const rawCount = storeCollection(c2)
-            if (rawCount > total) total = rawCount
+            const n2 = storeCollection(c2)
+            if (n2 > total) total = n2
           }
         }
       } catch (err) {
@@ -193,7 +307,8 @@ function init() {
       const padH = hh.length === 1 ? "0" + hh : hh
       const padM = mm.length === 1 ? "0" + mm : mm
 
-      lastSyncText = total > 0 ? "synced (" + total + ") " + padH + ":" + padM : "synced " + padH + ":" + padM
+      lastSyncText =
+        total > 0 ? "synced (" + total + ") " + padH + ":" + padM : "synced " + padH + ":" + padM
       try {
         $storage.set(LAST_SYNC_KEY, lastSyncText)
       } catch (e) {}
@@ -334,7 +449,11 @@ function init() {
 
       const accountPart = accountName ? " " + accountName : ""
       const statusNote = lastSyncText
-        ? '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0.65">' + lastSyncText + "</span>"
+        ? '<span id="' +
+          SYNC_STATUS_ID +
+          '" style="font-size:0.75rem;opacity:0.65">' +
+          lastSyncText +
+          "</span>"
         : '<span id="' + SYNC_STATUS_ID + '" style="font-size:0.75rem;opacity:0"></span>'
 
       return (
@@ -342,14 +461,24 @@ function init() {
         '<div style="font-size:0.875rem;font-weight:600;color:#fff">Exclude anime on list</div>' +
         '<p style="font-size:0.75rem;opacity:0.65;margin-top:0.15rem">Hide anime already in your AniList lists (Watching, Planning, Completed, Dropped, Custom).</p>' +
         '<p style="display:flex;align-items:center;gap:0.4rem;font-size:0.75rem;opacity:0.75;margin-top:0.3rem">' +
-        "<span>anilist account:" + accountPart + "</span>" +
-        '<button type="button" id="' + SYNC_BTN_ID + '" style="' + syncBtnStyle + '">' +
+        "<span>anilist account:" +
+        accountPart +
+        "</span>" +
+        '<button type="button" id="' +
+        SYNC_BTN_ID +
+        '" style="' +
+        syncBtnStyle +
+        '">' +
         (isSyncing ? "Syncing..." : "Sync") +
         "</button>" +
         statusNote +
         "</p>" +
         "</div>" +
-        '<button type="button" id="' + BTN_ID + '" style="' + btnStyle + '">' +
+        '<button type="button" id="' +
+        BTN_ID +
+        '" style="' +
+        btnStyle +
+        '">' +
         (enabled ? "Enabled" : "Disabled") +
         "</button>"
       )
@@ -358,7 +487,11 @@ function init() {
     async function bindButton(id, container, onPress) {
       let el = await ctx.dom.queryOne("#" + id)
       if (!el && typeof ctx.dom.asElement === "function") {
-        try { el = ctx.dom.asElement(id) } catch (e) { el = null }
+        try {
+          el = ctx.dom.asElement(id)
+        } catch (e) {
+          el = null
+        }
       }
       if (!el || typeof el.addEventListener !== "function") return
 
@@ -375,7 +508,9 @@ function init() {
 
     async function drawModalControl(container) {
       for (let i = 0; i < optionUnlisten.length; i++) {
-        try { optionUnlisten[i]() } catch (e) {}
+        try {
+          optionUnlisten[i]()
+        } catch (e) {}
       }
       optionUnlisten = []
 
@@ -384,7 +519,9 @@ function init() {
       ctx.setTimeout(async () => {
         await bindButton(BTN_ID, container, async () => {
           enabled = !enabled
-          try { $storage.set(EXCLUDE_KEY, enabled) } catch (e) {}
+          try {
+            $storage.set(EXCLUDE_KEY, enabled)
+          } catch (e) {}
           await applyCarouselExclusion(false)
         })
 
