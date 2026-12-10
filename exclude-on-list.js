@@ -702,12 +702,25 @@ function init() {
   // home item options) and shows them as cards built from a native card.
 
   var EXTRA_BUFFER = 4
-  var MAX_POOL_PAGE = 7
+  var POOL_PER_PAGE = 50
+  var MAX_POOL_PAGE = 12 // 600 anime per carousel at most
   var POOL_TTL_MS = 20 * 60 * 1000
   var HOME_ITEMS_RETRY_MS = 30 * 1000
   var homeItemsLoading = false
   var homeItemsAt = 0
   var networkWarned = false
+
+  function describeOpts(o) {
+    var parts = []
+    parts.push("sort " + (o.sorting || "SCORE_DESC"))
+    parts.push("status " + (o.status && o.status.length ? o.status.join("/") : "RELEASING/FINISHED"))
+    if (o.genres && o.genres.length) parts.push("genres " + o.genres.join("/"))
+    if (o.format) parts.push("format " + o.format)
+    if (o.season) parts.push("season " + o.season)
+    if (o.year) parts.push("year " + o.year)
+    if (o.countryOfOrigin) parts.push("country " + o.countryOfOrigin)
+    return parts.join(", ")
+  }
 
   function errText(err) {
     return String((err && err.message) || err || "unknown error").slice(0, 140)
@@ -804,7 +817,7 @@ function init() {
     if (!pool || (!pool.loading && Date.now() - pool.createdAt > POOL_TTL_MS)) {
       pool = state.pools[key] = {
         items: [],
-        nextPage: 2, // page 1 is what the carousel itself shows
+        nextPage: 1, // the carousel's own cards are skipped when picking extras
         exhausted: false,
         loading: false,
         createdAt: Date.now(),
@@ -817,7 +830,7 @@ function init() {
   function listViaServer(o, page) {
     var body = {
       page: page,
-      perPage: 20,
+      perPage: POOL_PER_PAGE,
       sort: o.sorting ? [o.sorting] : ["SCORE_DESC"],
       status: o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
     }
@@ -849,7 +862,7 @@ function init() {
       var res = $anilist.listAnime(
         page,
         undefined,
-        20,
+        POOL_PER_PAGE,
         o.sorting ? [o.sorting] : ["SCORE_DESC"],
         o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
         o.genres && o.genres.length ? o.genres : undefined,
@@ -909,7 +922,7 @@ function init() {
         pool.items = pool.items.concat(list)
         pool.nextPage++
         pool.failures = 0
-        if (media.length < 20 || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
+        if (media.length < POOL_PER_PAGE || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
         return null
       })
   }
@@ -925,7 +938,7 @@ function init() {
         fetchPoolPage(key)
           .then(
             function () {
-              setDiag(key, "loaded " + pool.items.length + " extra anime from AniList (page " + (pool.nextPage - 1) + ")")
+              setDiag(key, "loaded " + pool.items.length + " candidates from AniList (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
             },
             function (e) {
               pool.failures = (pool.failures || 0) + 1
@@ -941,7 +954,7 @@ function init() {
             scheduleProcess(0)
           })
       },
-      pool.nextPage === 2 ? 50 : 1500
+      pool.nextPage === 1 ? 50 : 800
     )
   }
 
@@ -1152,7 +1165,7 @@ function init() {
       $anilist.updateEntry(
         m.id,
         statusRef.current || "PLANNING",
-        score ? Math.round(score * 10) : undefined,
+        Math.round(score * 10),
         progress,
         undefined,
         undefined
@@ -1212,7 +1225,7 @@ function init() {
           if (avail.length < needed + EXTRA_BUFFER) requestMorePool(key)
           var pool = poolFor(key)
           if (desired.length >= needed) {
-            setDiag(key, "showing " + desired.length + " extra anime (status: " + (opts.status && opts.status.length ? opts.status.join(", ") : "RELEASING, FINISHED") + ")")
+            setDiag(key, "showing " + desired.length + " extra anime (" + describeOpts(opts) + ")")
           } else if (pool.exhausted) {
             setDiag(key, "AniList has no more matching anime (showing " + desired.length + " extra)")
           } else if (!pool.loading && pool.items.length === 0) {
