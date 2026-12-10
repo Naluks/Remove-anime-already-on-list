@@ -856,6 +856,42 @@ function init() {
       })
   }
 
+  // Best source: AniList itself leaves out everything on the user's lists (onList: false),
+  // so every result is usable. Needs the AniList token.
+  var ONLIST_QUERY =
+    "query($page:Int,$perPage:Int,$sort:[MediaSort],$status:[MediaStatus],$genres:[String],$season:MediaSeason,$seasonYear:Int,$format:MediaFormat,$country:CountryCode,$isAdult:Boolean){" +
+    "Page(page:$page,perPage:$perPage){media(type:ANIME,onList:false,sort:$sort,status_in:$status,genre_in:$genres,season:$season,seasonYear:$seasonYear,format:$format,format_not:MUSIC,countryOfOrigin:$country,isAdult:$isAdult){" +
+    "id idMal title{userPreferred romaji english native} coverImage{extraLarge large} season seasonYear startDate{year} meanScore status}}}"
+
+  function listViaOnList(o, page) {
+    try {
+      var token = ""
+      try {
+        token = String($database.anilist.getToken() || "")
+      } catch (e) {}
+      if (!token) return Promise.reject(new Error("no AniList token (approve the token permission)"))
+      var vars = {
+        page: page,
+        perPage: POOL_PER_PAGE,
+        sort: o.sorting ? [o.sorting] : ["SCORE_DESC"],
+        status: o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
+      }
+      if (o.genres && o.genres.length) vars.genres = o.genres
+      if (o.season) vars.season = o.season
+      if (o.year) vars.seasonYear = o.year
+      if (o.format) vars.format = o.format
+      if (o.countryOfOrigin) vars.country = o.countryOfOrigin
+      if (o.isAdult) vars.isAdult = true
+      var res = $anilist.customQuery({ query: ONLIST_QUERY, variables: vars }, token)
+      if (res && res.errors && res.errors.length) throw new Error(String(res.errors[0].message))
+      var data = res && res.data ? res.data : res
+      if (!data || !data.Page) throw new Error("unexpected AniList response")
+      return Promise.resolve(data.Page.media || [])
+    } catch (e) {
+      return Promise.reject(e)
+    }
+  }
+
   // Fallback: ask AniList through the plugin API (note the extra `tags` argument of the real signature).
   function listViaPlugin(o, page) {
     try {
@@ -884,7 +920,22 @@ function init() {
     var o = state.rowOpts[key]
     if (!o) return Promise.resolve(null)
     var page = pool.nextPage
-    return listViaServer(o, page)
+    var pool0 = poolFor(key)
+    return listViaOnList(o, page)
+      .then(
+        function (media) {
+          pool0.source = "AniList, anime not on your lists"
+          return media
+        },
+        function (errA) {
+          if (!pool0.onListWarned) {
+            pool0.onListWarned = true
+            console.warn("exclude-anime-on-list: the onList search is not available, using the normal search:", errA)
+          }
+          pool0.source = "normal search (" + errText(errA) + ")"
+          return listViaServer(o, page)
+        }
+      )
       .then(null, function (err1) {
         console.warn("exclude-anime-on-list: local search request failed, trying the plugin API:", err1)
         return listViaPlugin(o, page).then(null, function (err2) {
@@ -938,7 +989,7 @@ function init() {
         fetchPoolPage(key)
           .then(
             function () {
-              setDiag(key, "loaded " + pool.items.length + " candidates from AniList (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
+              setDiag(key, "loaded " + pool.items.length + " candidates from " + (pool.source || "AniList") + " (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
             },
             function (e) {
               pool.failures = (pool.failures || 0) + 1
