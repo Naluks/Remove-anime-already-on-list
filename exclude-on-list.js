@@ -731,9 +731,17 @@ function init() {
     return String((err && err.message) || err || "unknown error").slice(0, 140)
   }
 
+  var notified = {}
+
   function setDiag(key, text) {
     if (state.diag[key] === text) return
     state.diag[key] = text
+    if (/failed|cannot|not found|no more|waiting for a card/.test(text) && notified[key] !== text) {
+      notified[key] = text
+      try {
+        ctx.toast.warning("Exclude Anime on List (" + key + "): " + text.slice(0, 220))
+      } catch (e) {}
+    }
     refreshControls()
   }
 
@@ -1283,7 +1291,7 @@ function init() {
           if (desired.length >= needed) {
             setDiag(key, "showing " + desired.length + " extra anime (" + describeOpts(opts) + ")")
           } else if (pool.exhausted) {
-            setDiag(key, "AniList has no more matching anime (showing " + desired.length + " extra)")
+            setDiag(key, "no more matching anime: " + pool.items.length + " candidates from " + (pool.source || "AniList") + ", showing " + desired.length + " extra (" + describeOpts(opts) + ")")
           } else if (!pool.loading && pool.items.length === 0) {
             setDiag(key, "loading extra anime from AniList...")
           }
@@ -1336,18 +1344,20 @@ function init() {
   var SEARCH_CARD_SELECTOR = "[data-search-page-container] [data-media-entry-card-container]"
   var SEARCH_CONTROL_ATTR = "data-rw-search-control"
   var SEARCH_MODES = [
-    { value: "all", label: "All" },
-    { value: "exclude", label: "Exclude" },
-    { value: "only", label: "Only" },
+    { value: "all", label: "Show all" },
+    { value: "exclude", label: "Exclude my list" },
+    { value: "only", label: "Only my list" },
   ]
   var searchControl = null
   var searchInjecting = false
+  var searchReset = false
 
   function searchBtnCss(active) {
     return (
-      "flex:1;height:100%;padding:0 0.4rem;font-size:0.78rem;font-weight:500;cursor:pointer;white-space:nowrap;border:none;" +
-      "border-left:1px solid rgba(255,255,255,0.08);border-radius:0;" +
-      (active ? "background:rgba(97,82,223,0.28);color:#d6d2ff" : "background:transparent;color:#a1a1aa")
+      "flex:1;padding:0.4rem 0.3rem;font-size:0.78rem;font-weight:600;cursor:pointer;border-radius:0.4rem;white-space:nowrap;" +
+      (active
+        ? "background:rgba(97,82,223,0.3);color:#d6d2ff;border:1px solid rgba(97,82,223,0.55)"
+        : "background:rgba(255,255,255,0.05);color:#d4d4d8;border:1px solid rgba(255,255,255,0.12)")
     )
   }
 
@@ -1364,27 +1374,26 @@ function init() {
 
   function buildSearchControl() {
     return createAll([
-      [
-        "div",
-        "grid-column:1/-1;width:100%;display:flex;align-items:center;height:2.25rem;border-radius:0.5rem;overflow:hidden;" +
-          "border:1px solid rgba(255,255,255,0.1);background:rgba(255,255,255,0.02)",
-      ], // 0 pill
-      ["span", "padding:0 0.75rem;font-size:0.8rem;font-weight:500;color:#e4e4e7;white-space:nowrap", "My list"], // 1 label
-      ["button", searchBtnCss(false), SEARCH_MODES[0].label], // 2
-      ["button", searchBtnCss(false), SEARCH_MODES[1].label], // 3
-      ["button", searchBtnCss(false), SEARCH_MODES[2].label], // 4
+      ["div", "grid-column:1/-1;width:100%"], // 0 wrapper
+      ["div", "font-size:0.75rem;font-weight:600;opacity:0.8;margin-bottom:0.3rem", "My AniList lists"], // 1 label
+      ["div", "display:flex;gap:0.35rem"], // 2 buttons row
+      ["button", searchBtnCss(false), SEARCH_MODES[0].label], // 3
+      ["button", searchBtnCss(false), SEARCH_MODES[1].label], // 4
+      ["button", searchBtnCss(false), SEARCH_MODES[2].label], // 5
     ]).then(function (els) {
       els[0].setAttribute(SEARCH_CONTROL_ATTR, "true")
-      var buttons = [els[2], els[3], els[4]]
-      els[0].append(els[1])
+      var buttons = [els[3], els[4], els[5]]
       for (var i = 0; i < buttons.length; i++) {
         buttons[i].setAttribute("type", "button")
-        els[0].append(buttons[i])
+        els[2].append(buttons[i])
       }
+      els[0].append(els[1])
+      els[0].append(els[2])
       buttons.forEach(function (btn, idx) {
         btn.addEventListener("click", function () {
           state.searchMode = SEARCH_MODES[idx].value
           safeSet(SEARCH_MODE_KEY, state.searchMode)
+          searchReset = true
           refreshSearchControl()
           scheduleProcess(0)
         })
@@ -1423,26 +1432,60 @@ function init() {
       )
   }
 
-  // The lazy grid wraps every card in a cell with a fixed height; that cell must be hidden too,
-  // otherwise an empty gap stays behind.
+  // Seanime's lazy grid wraps every card as  cell > content > card. The cell is the real grid item,
+  // so it is the one that must be hidden (and shown again), otherwise an empty gap stays behind.
+  function findSearchCell(card) {
+    return card.getParent().then(function (p1) {
+      if (!p1) return card
+      var a1 = p1.attributes || {}
+      if (a1["data-media-card-lazy-grid-item"] !== undefined) return p1
+      if (a1["data-media-card-lazy-grid-item-content"] !== undefined) {
+        return p1.getParent().then(function (p2) {
+          return p2 || p1
+        })
+      }
+      return card
+    })
+  }
+
   function setSearchHidden(card, hide) {
-    return card.getParent().then(function (parent) {
-      var inGrid = parent && parent.attributes && parent.attributes["data-media-card-grid"] !== undefined
-      var target = parent && !inGrid ? parent : card
+    return findSearchCell(card).then(function (target) {
       if (hide) {
         card.setAttribute("data-rw-search-hidden", "true")
+        target.setAttribute("data-rw-search-cell", "true")
         target.setCssText("display: none !important;")
       } else {
         card.removeAttribute("data-rw-search-hidden")
+        target.removeAttribute("data-rw-search-cell")
         target.removeStyle("display")
-        if (target !== card) card.removeStyle("display")
       }
       return null
     })
   }
 
+  // A hidden cell unloads its card, so after a change of mode every cell is first shown again.
+  function resetSearchHidden() {
+    return ctx.dom.query("[data-rw-search-cell]").then(function (cells) {
+      for (var i = 0; i < cells.length; i++) {
+        cells[i].removeAttribute("data-rw-search-cell")
+        cells[i].removeStyle("display")
+      }
+      return ctx.dom.query("[data-rw-search-hidden]").then(function (cards) {
+        for (var j = 0; j < cards.length; j++) cards[j].removeAttribute("data-rw-search-hidden")
+        return null
+      })
+    })
+  }
+
   function processSearchPage() {
-    return ctx.dom.query(SEARCH_CARD_SELECTOR).then(function (cards) {
+    var pre = Promise.resolve(null)
+    if (searchReset) {
+      searchReset = false
+      pre = resetSearchHidden()
+    }
+    return pre.then(function () {
+      return ctx.dom.query(SEARCH_CARD_SELECTOR)
+    }).then(function (cards) {
       if (!cards || cards.length === 0) return null
       var changes = []
       for (var i = 0; i < cards.length; i++) {
