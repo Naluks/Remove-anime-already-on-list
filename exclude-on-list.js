@@ -58,6 +58,8 @@ function init() {
 
   // Shared by the collection hook and the UI.
   var state = {
+    diag: {}, // per carousel: what the replacement logic is doing
+    diagFilters: "",
     apiBase: "",
     rowOpts: {}, // carousel filters from the server, by row key
     pools: {}, // extra anime already fetched, by row key
@@ -332,6 +334,9 @@ function init() {
       controls.toggleBtn.setText(row.exclude ? "Enabled" : "Disabled")
       controls.toggleBtn.setCssText(row.exclude ? ENABLED_CSS : DISABLED_CSS)
       controls.countVal.setText(limitText(row.limit))
+      controls.diag.setText(
+        "Replacement anime: " + (state.diag[rowKey(controls.key)] || state.diagFilters || "waiting for the home screen...")
+      )
     } catch (e) {
       // The dialog was closed; the next injection replaces `controls`.
       controls = null
@@ -401,6 +406,7 @@ function init() {
       ["button", STEP_CSS, "-"], // 15 minus
       ["span", "min-width:3.5rem;text-align:center;font-size:0.875rem;font-weight:600;color:#fff", limitText(start.limit)], // 16 value
       ["button", STEP_CSS, "+"], // 17 plus
+      ["p", "font-size:0.75rem;opacity:0.75;margin-top:0.3rem", ""], // 18 replacement status
     ]).then(function (els) {
       var wrap = els[0]
       wrap.setAttribute(CONTROL_ATTR, "true")
@@ -423,6 +429,7 @@ function init() {
       els[14].append(els[17])
       els[11].append(els[12])
       els[11].append(els[13])
+      els[11].append(els[18])
       els[10].append(els[11])
       els[10].append(els[14])
 
@@ -437,6 +444,7 @@ function init() {
         syncBtn: els[7],
         toggleBtn: els[9],
         countVal: els[16],
+        diag: els[18],
       }
 
       // Re-read the Name field so the right carousel gets the change even if
@@ -611,6 +619,22 @@ function init() {
   var homeItemsAt = 0
   var networkWarned = false
 
+  function errText(err) {
+    return String((err && err.message) || err || "unknown error").slice(0, 140)
+  }
+
+  function setDiag(key, text) {
+    if (state.diag[key] === text) return
+    state.diag[key] = text
+    refreshControls()
+  }
+
+  function setFiltersDiag(text) {
+    if (state.diagFilters === text) return
+    state.diagFilters = text
+    refreshControls()
+  }
+
   function parseApiBase(baseURI) {
     var m = /^https?:\/\/([^\/:]+)(?::(\d+))?/.exec(String(baseURI || ""))
     return "http://127.0.0.1:" + (m && m[2] ? m[2] : "43211")
@@ -622,13 +646,20 @@ function init() {
     homeItemsLoading = true
     homeItemsAt = Date.now()
 
+    setFiltersDiag("reading the carousel filters...")
+
     var baseP = state.apiBase
       ? Promise.resolve(state.apiBase)
       : ctx.dom
           .queryOne("html")
-          .then(function (html) {
-            return html ? html.getProperty("baseURI") : ""
-          })
+          .then(
+            function (html) {
+              return html ? html.getProperty("baseURI") : ""
+            },
+            function () {
+              return ""
+            }
+          )
           .then(function (uri) {
             state.apiBase = parseApiBase(uri)
             return state.apiBase
@@ -639,17 +670,22 @@ function init() {
         return fetch(base + "/api/v1/status/home-items")
       })
       .then(function (res) {
+        if (res && res.ok === false) throw new Error("HTTP " + res.status + " (is the server password protected?)")
         return res.json()
       })
       .then(function (json) {
         var items = json && json.data ? json.data : json
-        if (!items || typeof items.length !== "number") return null
+        if (!items || typeof items.length !== "number") throw new Error("unexpected response from the server")
+        var found = 0
         for (var i = 0; i < items.length; i++) {
           var it = items[i]
           if (it && it.type === "anime-carousel" && it.options && it.options.name) {
             state.rowOpts[rowKey(it.options.name)] = it.options
+            found++
           }
         }
+        setFiltersDiag("filters loaded for " + found + " carousel(s)")
+        console.log("exclude-anime-on-list: loaded filters for " + found + " carousel(s) from " + state.apiBase)
         return null
       })
       .then(
@@ -658,10 +694,8 @@ function init() {
         },
         function (err) {
           homeItemsLoading = false
-          if (!networkWarned) {
-            networkWarned = true
-            console.error("Could not read the carousel filters; replacement anime are disabled:", err)
-          }
+          setFiltersDiag("cannot read the carousel filters: " + errText(err) + ". Check the network permission of this plugin.")
+          console.error("exclude-anime-on-list: cannot read the carousel filters:", err)
         }
       )
   }
@@ -691,7 +725,8 @@ function init() {
       o.sorting ? [o.sorting] : ["SCORE_DESC"],
       o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
       o.genres && o.genres.length ? o.genres : undefined,
-      undefined,
+      undefined, // tags (missing from the typings, but present in the real signature)
+      undefined, // averageScoreGreater
       o.season || undefined,
       o.year ? o.year : undefined,
       o.format || undefined,
@@ -731,9 +766,11 @@ function init() {
       function () {
         try {
           fetchPoolPage(key)
+          setDiag(key, "loaded " + pool.items.length + " extra anime from AniList (page " + (pool.nextPage - 1) + ")")
         } catch (e) {
           pool.exhausted = true
-          console.error("Could not load more anime for this carousel:", e)
+          setDiag(key, "AniList request failed: " + errText(e))
+          console.error("exclude-anime-on-list: could not load more anime:", e)
         }
         pool.loading = false
         scheduleProcess(0)
@@ -829,16 +866,33 @@ function init() {
           loadHomeItems().then(function () {
             scheduleProcess(0)
           })
+        } else if (state.diagFilters.indexOf("loaded for") === 0) {
+          setDiag(key, "this carousel was not found in the home settings (is it an Anime Carousel?)")
+        } else {
+          setDiag(key, state.diagFilters || "waiting for the carousel filters...")
         }
       } else {
         prep = ensureTemplate().then(function () {
-          if (!state.template) return null
+          if (!state.template) {
+            setDiag(key, "waiting for a card to copy (needs one anime not on your lists)")
+            return null
+          }
           var avail = availableFromPool(key, nativeIds)
           desired = avail.slice(0, needed)
           if (avail.length < needed + EXTRA_BUFFER) requestMorePool(key)
+          var pool = poolFor(key)
+          if (desired.length >= needed) {
+            setDiag(key, "showing " + desired.length + " extra anime")
+          } else if (pool.exhausted) {
+            setDiag(key, "AniList has no more matching anime (showing " + desired.length + " extra)")
+          } else if (!pool.loading && pool.items.length === 0) {
+            setDiag(key, "loading extra anime from AniList...")
+          }
           return null
         })
       }
+    } else {
+      setDiag(key, "not needed: the carousel is already full")
     }
 
     return prep.then(function () {
@@ -1014,7 +1068,8 @@ function init() {
           return synced ? processAllRows() : null
         })
         .then(null, function (err) {
-          console.error("Failed to filter home carousel cards:", err)
+          setFiltersDiag("error while updating the home screen: " + errText(err))
+          console.error("exclude-anime-on-list: failed to update the home carousels:", err)
         })
     }, delay === undefined ? 40 : delay)
   }
