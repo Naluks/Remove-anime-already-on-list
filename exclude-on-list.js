@@ -1336,19 +1336,18 @@ function init() {
   var SEARCH_CARD_SELECTOR = "[data-search-page-container] [data-media-entry-card-container]"
   var SEARCH_CONTROL_ATTR = "data-rw-search-control"
   var SEARCH_MODES = [
-    { value: "all", label: "Show all" },
-    { value: "exclude", label: "Exclude my list" },
-    { value: "only", label: "Only my list" },
+    { value: "all", label: "All" },
+    { value: "exclude", label: "Exclude" },
+    { value: "only", label: "Only" },
   ]
   var searchControl = null
   var searchInjecting = false
 
   function searchBtnCss(active) {
     return (
-      "flex:1;padding:0.4rem 0.3rem;font-size:0.78rem;font-weight:600;cursor:pointer;border-radius:0.4rem;white-space:nowrap;" +
-      (active
-        ? "background:rgba(97,82,223,0.3);color:#d6d2ff;border:1px solid rgba(97,82,223,0.55)"
-        : "background:rgba(255,255,255,0.05);color:#d4d4d8;border:1px solid rgba(255,255,255,0.12)")
+      "flex:1;height:100%;padding:0 0.4rem;font-size:0.78rem;font-weight:500;cursor:pointer;white-space:nowrap;border:none;" +
+      "border-left:1px solid rgba(255,255,255,0.08);border-radius:0;" +
+      (active ? "background:rgba(97,82,223,0.28);color:#d6d2ff" : "background:transparent;color:#a1a1aa")
     )
   }
 
@@ -1365,21 +1364,23 @@ function init() {
 
   function buildSearchControl() {
     return createAll([
-      ["div", "grid-column:1/-1;width:100%"], // 0 wrapper
-      ["div", "font-size:0.75rem;font-weight:600;opacity:0.8;margin-bottom:0.3rem", "My AniList lists"], // 1 label
-      ["div", "display:flex;gap:0.35rem"], // 2 buttons row
-      ["button", searchBtnCss(false), SEARCH_MODES[0].label], // 3
-      ["button", searchBtnCss(false), SEARCH_MODES[1].label], // 4
-      ["button", searchBtnCss(false), SEARCH_MODES[2].label], // 5
+      [
+        "div",
+        "grid-column:1/-1;width:100%;display:flex;align-items:center;height:2.25rem;border-radius:0.5rem;overflow:hidden;" +
+          "border:1px solid rgba(255,255,255,0.1);background:rgba(255,255,255,0.02)",
+      ], // 0 pill
+      ["span", "padding:0 0.75rem;font-size:0.8rem;font-weight:500;color:#e4e4e7;white-space:nowrap", "My list"], // 1 label
+      ["button", searchBtnCss(false), SEARCH_MODES[0].label], // 2
+      ["button", searchBtnCss(false), SEARCH_MODES[1].label], // 3
+      ["button", searchBtnCss(false), SEARCH_MODES[2].label], // 4
     ]).then(function (els) {
       els[0].setAttribute(SEARCH_CONTROL_ATTR, "true")
-      var buttons = [els[3], els[4], els[5]]
+      var buttons = [els[2], els[3], els[4]]
+      els[0].append(els[1])
       for (var i = 0; i < buttons.length; i++) {
         buttons[i].setAttribute("type", "button")
-        els[2].append(buttons[i])
+        els[0].append(buttons[i])
       }
-      els[0].append(els[1])
-      els[0].append(els[2])
       buttons.forEach(function (btn, idx) {
         btn.addEventListener("click", function () {
           state.searchMode = SEARCH_MODES[idx].value
@@ -1401,10 +1402,14 @@ function init() {
       .then(function (found) {
         if (found && found.length > 0) return null
         return buildSearchControl().then(function (built) {
-          box.append(built.wrap)
-          searchControl = { buttons: built.buttons }
-          refreshSearchControl()
-          return null
+          return box.query("button").then(function (btns) {
+            var trash = btns && btns.length ? btns[btns.length - 1] : null
+            if (trash) trash.before(built.wrap)
+            else box.append(built.wrap)
+            searchControl = { buttons: built.buttons }
+            refreshSearchControl()
+            return null
+          })
         })
       })
       .then(
@@ -1418,9 +1423,28 @@ function init() {
       )
   }
 
+  // The lazy grid wraps every card in a cell with a fixed height; that cell must be hidden too,
+  // otherwise an empty gap stays behind.
+  function setSearchHidden(card, hide) {
+    return card.getParent().then(function (parent) {
+      var inGrid = parent && parent.attributes && parent.attributes["data-media-card-grid"] !== undefined
+      var target = parent && !inGrid ? parent : card
+      if (hide) {
+        card.setAttribute("data-rw-search-hidden", "true")
+        target.setCssText("display: none !important;")
+      } else {
+        card.removeAttribute("data-rw-search-hidden")
+        target.removeStyle("display")
+        if (target !== card) card.removeStyle("display")
+      }
+      return null
+    })
+  }
+
   function processSearchPage() {
     return ctx.dom.query(SEARCH_CARD_SELECTOR).then(function (cards) {
       if (!cards || cards.length === 0) return null
+      var changes = []
       for (var i = 0; i < cards.length; i++) {
         var card = cards[i]
         var attrs = card.attributes || {}
@@ -1437,15 +1461,15 @@ function init() {
             onNativeList(attrs)
           wantHidden = state.searchMode === "exclude" ? listed : !listed
         }
-        if (wantHidden && !hidden) {
-          card.setAttribute("data-rw-search-hidden", "true")
-          card.setCssText("display: none !important;")
-        } else if (!wantHidden && hidden) {
-          card.removeAttribute("data-rw-search-hidden")
-          card.removeStyle("display")
-        }
+        if (wantHidden !== hidden) changes.push({ card: card, hide: wantHidden })
       }
-      return null
+      function next(j) {
+        if (j >= changes.length) return Promise.resolve(null)
+        return setSearchHidden(changes[j].card, changes[j].hide).then(function () {
+          return next(j + 1)
+        })
+      }
+      return next(0)
     })
   }
 
