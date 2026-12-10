@@ -1,11 +1,11 @@
 {
   "id": "exclude-anime-on-list",
   "name": "Exclude Anime on List",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "manifestURI": "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-anime-on-list.json",
   "language": "javascript",
   "type": "plugin",
-  "description": "Adds an 'Exclude anime on list' toggle and AniList sync in Configure Anime Carousel to hide anime already on your AniList lists.",
+  "description": "Adds per-carousel 'Exclude anime on list' and 'Number of shows' options in Configure Anime Carousel, hides anime already on your AniList lists and fills the gaps with new anime.",
   "author": "Naluks",
   "icon": "",
   "website": "https://github.com/Naluks/Remove-anime-already-on-list",
@@ -20,7 +20,16 @@
         "storage",
         "anilist",
         "database"
-      ]
+      ],
+      "allow": {
+        "networkAccess": {
+          "allowedDomains": [
+            "http://127.0.0.1",
+            "http://localhost"
+          ],
+          "reasoning": "Reads this Seanime server's own home carousel filters (/api/v1/status/home-items) so replacement anime match each carousel."
+        }
+      }
     }
   }
 }
