@@ -308,6 +308,8 @@ function init() {
   var injecting = false
   var controls = null // controls of the open dialog
   var stopObservers = []
+  var processing = false
+  var rerun = false
   var processScheduled = false
 
   // ---- control rows (inside "Configure Anime Carousel") --------------------
@@ -781,9 +783,14 @@ function init() {
       })
       .then(function (media) {
         var list = []
+        var allowed = o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"]
+        pool.seen = pool.seen || {}
         for (var i = 0; i < media.length; i++) {
           var m = media[i]
           if (!m || m.id === undefined || m.id === null) continue
+          if (pool.seen[String(m.id)]) continue // pages can overlap
+          pool.seen[String(m.id)] = true
+          if (m.status && allowed.indexOf(m.status) === -1) continue // honour Finished / Releasing / Not yet released
           var t = m.title || {}
           list.push({
             id: m.id,
@@ -882,7 +889,8 @@ function init() {
     var id = String(m.id)
     var html = state.template.inner
     html = html.replace(/<a\b[^>]*data-media-entry-card-body-link[^>]*>/, function (tag) {
-      return tag.replace(/href="[^"]*"/, 'href="/entry?id=' + id + '"')
+      // No href: a plain link would reload the whole page. Clicks are handled by createExtraEl.
+      return tag.replace(/\s*href="[^"]*"/, "")
     })
     html = html.replace(/(data-media-entry-card-title-section-title[^>]*>)[^<]*/, function (_, head) {
       return head + esc(m.title)
@@ -909,6 +917,13 @@ function init() {
       if (m.idMal) el.setAttribute("data-media-mal-id", String(m.idMal))
       el.setAttribute("data-rw-extra", String(m.id))
       el.setInnerHTML(buildExtraHtml(m))
+      el.setCssText("cursor:pointer")
+      el.addEventListener("click", function (ev) {
+        try {
+          if (ev && ev.preventDefault) ev.preventDefault()
+        } catch (e) {}
+        ctx.screen.navigateTo("/entry", { id: String(m.id) })
+      })
       return el
     })
   }
@@ -1112,10 +1127,16 @@ function init() {
   // Coalesces bursts of DOM changes into a single pass. Filtering always comes
   // first; the (blocking) AniList refresh only runs afterwards.
   function scheduleProcess(delay) {
+    if (processing) {
+      rerun = true
+      return
+    }
     if (processScheduled) return
     processScheduled = true
     ctx.setTimeout(function () {
       processScheduled = false
+      processing = true
+      rerun = false
       processAllRows()
         .then(function () {
           var synced = false
@@ -1129,6 +1150,13 @@ function init() {
         .then(null, function (err) {
           setFiltersDiag("error while updating the home screen: " + errText(err))
           console.error("exclude-anime-on-list: failed to update the home carousels:", err)
+        })
+        .then(function () {
+          processing = false
+          if (rerun) {
+            rerun = false
+            scheduleProcess(120)
+          }
         })
     }, delay === undefined ? 40 : delay)
   }
