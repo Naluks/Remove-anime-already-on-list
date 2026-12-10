@@ -1448,16 +1448,23 @@ function init() {
     })
   }
 
+  // Not display:none. Seanime's grid measures its cells and re-renders when a measured height
+  // becomes 0, which crashed the page (React error #185). A tiny off-screen cell is out of the
+  // grid flow (so no gap is left) but keeps a real, non-zero size.
+  var SEARCH_OUT_OF_FLOW =
+    "position:absolute !important;left:-9999px !important;top:0 !important;width:1px !important;height:1px !important;" +
+    "overflow:hidden !important;opacity:0 !important;pointer-events:none !important;"
+
   function setSearchHidden(card, hide) {
     return findSearchCell(card).then(function (target) {
       if (hide) {
         card.setAttribute("data-rw-search-hidden", "true")
         target.setAttribute("data-rw-search-cell", "true")
-        target.setCssText("display: none !important;")
+        target.setCssText(SEARCH_OUT_OF_FLOW)
       } else {
         card.removeAttribute("data-rw-search-hidden")
         target.removeAttribute("data-rw-search-cell")
-        target.removeStyle("display")
+        target.removeAttribute("style")
       }
       return null
     })
@@ -1468,7 +1475,7 @@ function init() {
     return ctx.dom.query("[data-rw-search-cell]").then(function (cells) {
       for (var i = 0; i < cells.length; i++) {
         cells[i].removeAttribute("data-rw-search-cell")
-        cells[i].removeStyle("display")
+        cells[i].removeAttribute("style")
       }
       return ctx.dom.query("[data-rw-search-hidden]").then(function (cards) {
         for (var j = 0; j < cards.length; j++) cards[j].removeAttribute("data-rw-search-hidden")
