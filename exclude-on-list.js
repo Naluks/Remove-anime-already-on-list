@@ -28,6 +28,20 @@
  */
 
 function init() {
+  // Fires the moment an entry is added/edited (before AniList even answers) and
+  // tells the UI through $store, so the card disappears instantly. The hook runs
+  // in its own VM: it must stay self-contained.
+  $app.onPreUpdateEntry(function (e) {
+    try {
+      if (e && e.mediaId) {
+        var seq = ($store.get("rw_added_seq") || 0) + 1
+        $store.set("rw_added_seq", seq)
+        $store.set("rw_added", { id: e.mediaId, seq: seq })
+      }
+    } catch (err) {}
+    e.next()
+  })
+
   // NOTE: Seanime serializes this callback and runs it in a separate VM, so
   // everything it uses (state, helpers, constants) MUST be defined inside it.
   $ui.register(function (ctx) {
@@ -38,11 +52,13 @@ function init() {
   var TITLES_KEY = "exclude_anime_on_list_titles_v2"
   var ROW_SETTINGS_KEY = "exclude_anime_on_list_rows_v1"
   var MAX_SHOWS = 50
+  var PENDING_TTL_MS = 2 * 60 * 1000
 
   var AUTO_SYNC_COOLDOWN_MS = 60 * 1000
 
   // Shared by the collection hook and the UI.
   var state = {
+    pending: {}, // anime just added from the UI, hidden before AniList confirms: { id: timestamp }
     rows: {}, // per carousel (keyed by its name): { exclude: boolean, limit: number }
     alIds: {},
     malIds: {},
@@ -598,6 +614,10 @@ function init() {
     var mal = attrs["data-media-mal-id"]
     if (id && state.alIds[String(id)]) return true
     if (mal && state.malIds[String(mal)]) return true
+    if (id && state.pending[String(id)]) {
+      if (Date.now() - state.pending[String(id)] < PENDING_TTL_MS) return true
+      delete state.pending[String(id)]
+    }
     return onNativeList(attrs)
   }
 
@@ -680,21 +700,27 @@ function init() {
     })
   }
 
-  // Coalesces bursts of DOM changes into a single pass.
+  // Coalesces bursts of DOM changes into a single pass. Filtering always comes
+  // first; the (blocking) AniList refresh only runs afterwards.
   function scheduleProcess(delay) {
     if (processScheduled) return
     processScheduled = true
     ctx.setTimeout(function () {
       processScheduled = false
-      try {
-        maybeAutoSync()
-      } catch (e) {
-        console.error("Auto sync failed:", e)
-      }
-      processAllRows().then(null, function (err) {
-        console.error("Failed to filter home carousel cards:", err)
-      })
-    }, delay === undefined ? 120 : delay)
+      processAllRows()
+        .then(function () {
+          var synced = false
+          try {
+            synced = maybeAutoSync()
+          } catch (e) {
+            console.error("Auto sync failed:", e)
+          }
+          return synced ? processAllRows() : null
+        })
+        .then(null, function (err) {
+          console.error("Failed to filter home carousel cards:", err)
+        })
+    }, delay === undefined ? 40 : delay)
   }
 
   // ---- wiring ----------------------------------------------------------------
@@ -719,7 +745,7 @@ function init() {
     try {
       // Fires for new cards and whenever a card changes (e.g. its list status).
       var cardObs = ctx.dom.observe(CARD_SELECTOR, function () {
-        scheduleProcess(120)
+        scheduleProcess(40)
       })
       stopObservers.push(cardObs[0])
     } catch (e) {
@@ -728,10 +754,21 @@ function init() {
 
     try {
       var dividerObs = ctx.dom.observe(HOME_DIVIDER_SELECTOR, function () {
-        scheduleProcess(120)
+        scheduleProcess(40)
       })
       stopObservers.push(dividerObs[0])
     } catch (e) {}
+  }
+
+  try {
+    $store.watch("rw_added", function (v) {
+      if (v && v.id) {
+        state.pending[String(v.id)] = Date.now()
+        scheduleProcess(0)
+      }
+    })
+  } catch (e) {
+    console.error("Could not watch for added anime:", e)
   }
 
   ctx.dom.onReady(function () {
