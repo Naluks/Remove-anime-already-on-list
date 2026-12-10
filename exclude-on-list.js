@@ -52,6 +52,7 @@ function init() {
   var TITLES_KEY = "exclude_anime_on_list_titles_v2"
   var ROW_SETTINGS_KEY = "exclude_anime_on_list_rows_v1"
   var HIDDEN_KEY = "exclude_anime_on_list_hidden_v1"
+  var SEARCH_MODE_KEY = "exclude_anime_on_list_search_mode_v1"
   var MAX_SHOWS = 50
   var PENDING_TTL_MS = 2 * 60 * 1000
 
@@ -64,6 +65,7 @@ function init() {
     apiBase: "",
     rowOpts: {}, // carousel filters from the server, by row key (key#N for carousels sharing a name)
     rowOptsList: {}, // all filters of carousels sharing a name, in layout order
+    searchMode: "all", // search page: "all" | "exclude" | "only"
     hidden: {}, // anime the user hid with the eye button: { id: title }
     pools: {}, // extra anime already fetched, by row key
     template: null, // layout copied from a native card
@@ -94,6 +96,9 @@ function init() {
   function loadState() {
     var rows = safeGet(ROW_SETTINGS_KEY)
     if (rows && typeof rows === "object") state.rows = rows
+
+    var sm = safeGet(SEARCH_MODE_KEY)
+    if (sm === "all" || sm === "exclude" || sm === "only") state.searchMode = sm
 
     var hid = safeGet(HIDDEN_KEY)
     if (hid && typeof hid === "object") state.hidden = hid
@@ -1324,6 +1329,126 @@ function init() {
     })
   }
 
+
+  // ---- search page: "My list" filter ----------------------------------------------
+
+  var SEARCH_OPTIONS_SELECTOR = "[data-advanced-search-options-content]"
+  var SEARCH_CARD_SELECTOR = "[data-search-page-container] [data-media-entry-card-container]"
+  var SEARCH_CONTROL_ATTR = "data-rw-search-control"
+  var SEARCH_MODES = [
+    { value: "all", label: "Show all" },
+    { value: "exclude", label: "Exclude my list" },
+    { value: "only", label: "Only my list" },
+  ]
+  var searchControl = null
+  var searchInjecting = false
+
+  function searchBtnCss(active) {
+    return (
+      "flex:1;padding:0.4rem 0.3rem;font-size:0.78rem;font-weight:600;cursor:pointer;border-radius:0.4rem;white-space:nowrap;" +
+      (active
+        ? "background:rgba(97,82,223,0.3);color:#d6d2ff;border:1px solid rgba(97,82,223,0.55)"
+        : "background:rgba(255,255,255,0.05);color:#d4d4d8;border:1px solid rgba(255,255,255,0.12)")
+    )
+  }
+
+  function refreshSearchControl() {
+    if (!searchControl) return
+    try {
+      for (var i = 0; i < SEARCH_MODES.length; i++) {
+        searchControl.buttons[i].setCssText(searchBtnCss(state.searchMode === SEARCH_MODES[i].value))
+      }
+    } catch (e) {
+      searchControl = null
+    }
+  }
+
+  function buildSearchControl() {
+    return createAll([
+      ["div", "grid-column:1/-1;width:100%"], // 0 wrapper
+      ["div", "font-size:0.75rem;font-weight:600;opacity:0.8;margin-bottom:0.3rem", "My AniList lists"], // 1 label
+      ["div", "display:flex;gap:0.35rem"], // 2 buttons row
+      ["button", searchBtnCss(false), SEARCH_MODES[0].label], // 3
+      ["button", searchBtnCss(false), SEARCH_MODES[1].label], // 4
+      ["button", searchBtnCss(false), SEARCH_MODES[2].label], // 5
+    ]).then(function (els) {
+      els[0].setAttribute(SEARCH_CONTROL_ATTR, "true")
+      var buttons = [els[3], els[4], els[5]]
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].setAttribute("type", "button")
+        els[2].append(buttons[i])
+      }
+      els[0].append(els[1])
+      els[0].append(els[2])
+      buttons.forEach(function (btn, idx) {
+        btn.addEventListener("click", function () {
+          state.searchMode = SEARCH_MODES[idx].value
+          safeSet(SEARCH_MODE_KEY, state.searchMode)
+          refreshSearchControl()
+          scheduleProcess(0)
+        })
+      })
+      return { wrap: els[0], buttons: buttons }
+    })
+  }
+
+  function injectSearchControl(containers) {
+    if (searchInjecting || !containers || containers.length === 0) return
+    searchInjecting = true
+    var box = containers[0]
+    box
+      .query("[" + SEARCH_CONTROL_ATTR + "]")
+      .then(function (found) {
+        if (found && found.length > 0) return null
+        return buildSearchControl().then(function (built) {
+          box.append(built.wrap)
+          searchControl = { buttons: built.buttons }
+          refreshSearchControl()
+          return null
+        })
+      })
+      .then(
+        function () {
+          searchInjecting = false
+        },
+        function (err) {
+          searchInjecting = false
+          console.error("exclude-anime-on-list: could not add the search filter:", err)
+        }
+      )
+  }
+
+  function processSearchPage() {
+    return ctx.dom.query(SEARCH_CARD_SELECTOR).then(function (cards) {
+      if (!cards || cards.length === 0) return null
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i]
+        var attrs = card.attributes || {}
+        if (attrs["data-media-type"] && attrs["data-media-type"] !== "anime") continue
+        var hidden = attrs["data-rw-search-hidden"] === "true"
+        var wantHidden = false
+        if (state.searchMode !== "all") {
+          var id = attrs["data-media-id"]
+          var mal = attrs["data-media-mal-id"]
+          var listed =
+            !!(id && state.alIds[String(id)]) ||
+            !!(mal && state.malIds[String(mal)]) ||
+            !!(id && state.pending[String(id)] && Date.now() - state.pending[String(id)] < PENDING_TTL_MS) ||
+            onNativeList(attrs)
+          wantHidden = state.searchMode === "exclude" ? listed : !listed
+        }
+        if (wantHidden && !hidden) {
+          card.setAttribute("data-rw-search-hidden", "true")
+          card.setCssText("display: none !important;")
+        } else if (!wantHidden && hidden) {
+          card.removeAttribute("data-rw-search-hidden")
+          card.removeStyle("display")
+        }
+      }
+      return null
+    })
+  }
+
   // ---- home carousels ------------------------------------------------------
 
   // Native cards carry data-list-data once the anime is on a list, so an anime
@@ -1439,6 +1564,14 @@ function init() {
   }
 
   function processAllRows() {
+    return processSearchPage().then(null, function () {
+      return null
+    }).then(function () {
+      return processHomeRows()
+    })
+  }
+
+  function processHomeRows() {
     return ctx.dom.query(ROW_SELECTOR).then(function (rows) {
       var seen = {}
       function next(i) {
@@ -1518,6 +1651,19 @@ function init() {
     }
 
     try {
+      var searchOptsObs = ctx.dom.observe(SEARCH_OPTIONS_SELECTOR, function (boxes) {
+        injectSearchControl(boxes)
+      })
+      stopObservers.push(searchOptsObs[0])
+      var searchCardObs = ctx.dom.observe(SEARCH_CARD_SELECTOR, function () {
+        scheduleProcess(40)
+      })
+      stopObservers.push(searchCardObs[0])
+    } catch (e) {
+      console.error("Could not observe the search page:", e)
+    }
+
+    try {
       var dividerObs = ctx.dom.observe(HOME_DIVIDER_SELECTOR, function () {
         scheduleProcess(40)
       })
@@ -1550,7 +1696,7 @@ function init() {
   })
 
   ctx.screen.onNavigate(function (e) {
-    if (e && e.pathname === "/") scheduleProcess(400)
+    if (e && e.pathname === "/" || e.pathname === "/search") scheduleProcess(400)
   })
   })
 }
