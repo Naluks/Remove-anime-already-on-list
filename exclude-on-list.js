@@ -714,66 +714,125 @@ function init() {
     return pool
   }
 
+  // Same request the Seanime search page uses (POST /api/v1/anilist/list-anime on the local server).
+  function listViaServer(o, page) {
+    var body = {
+      page: page,
+      perPage: 20,
+      sort: o.sorting ? [o.sorting] : ["SCORE_DESC"],
+      status: o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
+    }
+    if (o.genres && o.genres.length) body.genres = o.genres
+    if (o.season) body.season = o.season
+    if (o.year) body.seasonYear = o.year
+    if (o.format) body.format = o.format
+    if (o.isAdult) body.isAdult = true
+    if (o.countryOfOrigin) body.countryOfOrigin = o.countryOfOrigin
+    return fetch(state.apiBase + "/api/v1/anilist/list-anime", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+      .then(function (res) {
+        if (res && res.ok === false) throw new Error("local server answered HTTP " + res.status)
+        return res.json()
+      })
+      .then(function (json) {
+        var data = json && json.data ? json.data : json
+        if (!data || !data.Page) throw new Error((json && json.error) || "unexpected response from the local server")
+        return data.Page.media || []
+      })
+  }
+
+  // Fallback: ask AniList through the plugin API (note the extra `tags` argument of the real signature).
+  function listViaPlugin(o, page) {
+    try {
+      var res = $anilist.listAnime(
+        page,
+        undefined,
+        20,
+        o.sorting ? [o.sorting] : ["SCORE_DESC"],
+        o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
+        o.genres && o.genres.length ? o.genres : undefined,
+        undefined, // tags
+        undefined, // averageScoreGreater
+        o.season || undefined,
+        o.year ? o.year : undefined,
+        o.format || undefined,
+        o.isAdult || undefined
+      )
+      return Promise.resolve((res && res.Page && res.Page.media) || [])
+    } catch (e) {
+      return Promise.reject(e)
+    }
+  }
+
   function fetchPoolPage(key) {
     var pool = poolFor(key)
     var o = state.rowOpts[key]
-    if (!o) return
-    var res = $anilist.listAnime(
-      pool.nextPage,
-      undefined,
-      20,
-      o.sorting ? [o.sorting] : ["SCORE_DESC"],
-      o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
-      o.genres && o.genres.length ? o.genres : undefined,
-      undefined, // tags (missing from the typings, but present in the real signature)
-      undefined, // averageScoreGreater
-      o.season || undefined,
-      o.year ? o.year : undefined,
-      o.format || undefined,
-      o.isAdult || undefined
-    )
-    var media = (res && res.Page && res.Page.media) || []
-    var page = []
-    for (var i = 0; i < media.length; i++) {
-      var m = media[i]
-      if (!m || m.id === undefined || m.id === null) continue
-      var t = m.title || {}
-      page.push({
-        id: m.id,
-        idMal: m.idMal || 0,
-        title: t.userPreferred || t.romaji || t.english || "",
-        cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
-        season: m.season || "",
-        year: m.seasonYear || (m.startDate && m.startDate.year) || "",
-        score: m.meanScore || 0,
+    if (!o) return Promise.resolve(null)
+    var page = pool.nextPage
+    return listViaServer(o, page)
+      .then(null, function (err1) {
+        console.warn("exclude-anime-on-list: local search request failed, trying the plugin API:", err1)
+        return listViaPlugin(o, page).then(null, function (err2) {
+          throw new Error(errText(err1) + " / " + errText(err2))
+        })
       })
-    }
-    // The carousel itself sorts by mean score, so do the same.
-    page.sort(function (a, b) {
-      return b.score - a.score
-    })
-    pool.items = pool.items.concat(page)
-    pool.nextPage++
-    if (media.length < 20 || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
+      .then(function (media) {
+        var list = []
+        for (var i = 0; i < media.length; i++) {
+          var m = media[i]
+          if (!m || m.id === undefined || m.id === null) continue
+          var t = m.title || {}
+          list.push({
+            id: m.id,
+            idMal: m.idMal || 0,
+            title: t.userPreferred || t.romaji || t.english || "",
+            cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
+            season: m.season || "",
+            year: m.seasonYear || (m.startDate && m.startDate.year) || "",
+            score: m.meanScore || 0,
+          })
+        }
+        // The carousel itself sorts by mean score, so do the same.
+        list.sort(function (a, b) {
+          return b.score - a.score
+        })
+        pool.items = pool.items.concat(list)
+        pool.nextPage++
+        pool.failures = 0
+        if (media.length < 20 || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
+        return null
+      })
   }
 
   // Loads one more page in the background (spaced out to stay friendly to AniList).
   function requestMorePool(key) {
     var pool = poolFor(key)
     if (pool.loading || pool.exhausted || !state.rowOpts[key]) return
+    if (pool.retryAt && Date.now() < pool.retryAt) return
     pool.loading = true
     ctx.setTimeout(
       function () {
-        try {
-          fetchPoolPage(key)
-          setDiag(key, "loaded " + pool.items.length + " extra anime from AniList (page " + (pool.nextPage - 1) + ")")
-        } catch (e) {
-          pool.exhausted = true
-          setDiag(key, "AniList request failed: " + errText(e))
-          console.error("exclude-anime-on-list: could not load more anime:", e)
-        }
-        pool.loading = false
-        scheduleProcess(0)
+        fetchPoolPage(key)
+          .then(
+            function () {
+              setDiag(key, "loaded " + pool.items.length + " extra anime from AniList (page " + (pool.nextPage - 1) + ")")
+            },
+            function (e) {
+              pool.failures = (pool.failures || 0) + 1
+              if (pool.failures >= 4) pool.exhausted = true
+              else pool.retryAt = Date.now() + 8000 * pool.failures
+              setDiag(key, "AniList request failed (" + pool.failures + "/4): " + errText(e))
+              console.error("exclude-anime-on-list: could not load more anime:", e)
+              if (!pool.exhausted) ctx.setTimeout(function () { scheduleProcess(0) }, 8000 * pool.failures + 100)
+            }
+          )
+          .then(function () {
+            pool.loading = false
+            scheduleProcess(0)
+          })
       },
       pool.nextPage === 2 ? 50 : 1500
     )
