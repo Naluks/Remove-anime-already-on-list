@@ -58,6 +58,10 @@ function init() {
 
   // Shared by the collection hook and the UI.
   var state = {
+    apiBase: "",
+    rowOpts: {}, // carousel filters from the server, by row key
+    pools: {}, // extra anime already fetched, by row key
+    template: null, // layout copied from a native card
     pending: {}, // anime just added from the UI, hidden before AniList confirms: { id: timestamp }
     rows: {}, // per carousel (keyed by its name): { exclude: boolean, limit: number }
     alIds: {},
@@ -195,14 +199,6 @@ function init() {
           } catch (e) {
             failed = true
             console.error("getRawAnimeCollection failed:", e)
-          }
-        }
-        if (typeof $anilist.getAnimeCollection === "function") {
-          try {
-            collections.push($anilist.getAnimeCollection(force === true))
-          } catch (e) {
-            failed = true
-            console.error("getAnimeCollection failed:", e)
           }
         }
       }
@@ -561,8 +557,15 @@ function init() {
                 if (name && rowKey(name) !== rowKey(c.openKey)) {
                   moveRow(c.openKey, name)
                   c.openKey = name
-                  scheduleProcess(400)
                 }
+                // The carousel's filters may have changed: reload them and refill.
+                ctx.setTimeout(function () {
+                  state.pools = {}
+                  state.rowOpts = {}
+                  loadHomeItems().then(function () {
+                    scheduleProcess(0)
+                  })
+                }, 1500)
               })
             })
           } else {
@@ -592,6 +595,284 @@ function init() {
         console.error("Could not add the Exclude anime on list control:", err)
       }
     )
+  }
+
+  // ---- replacement anime (extra cards) --------------------------------------
+  //
+  // A carousel only ever loads 20 anime. When some are hidden, the plugin asks
+  // AniList for the following pages of the SAME search (filters come from the
+  // home item options) and shows them as cards built from a native card.
+
+  var EXTRA_BUFFER = 4
+  var MAX_POOL_PAGE = 7
+  var POOL_TTL_MS = 20 * 60 * 1000
+  var HOME_ITEMS_RETRY_MS = 30 * 1000
+  var homeItemsLoading = false
+  var homeItemsAt = 0
+  var networkWarned = false
+
+  function parseApiBase(baseURI) {
+    var m = /^https?:\/\/([^\/:]+)(?::(\d+))?/.exec(String(baseURI || ""))
+    return "http://127.0.0.1:" + (m && m[2] ? m[2] : "43211")
+  }
+
+  // Reads the carousels' filters from this Seanime server.
+  function loadHomeItems() {
+    if (homeItemsLoading) return Promise.resolve(null)
+    homeItemsLoading = true
+    homeItemsAt = Date.now()
+
+    var baseP = state.apiBase
+      ? Promise.resolve(state.apiBase)
+      : ctx.dom
+          .queryOne("html")
+          .then(function (html) {
+            return html ? html.getProperty("baseURI") : ""
+          })
+          .then(function (uri) {
+            state.apiBase = parseApiBase(uri)
+            return state.apiBase
+          })
+
+    return baseP
+      .then(function (base) {
+        return fetch(base + "/api/v1/status/home-items")
+      })
+      .then(function (res) {
+        return res.json()
+      })
+      .then(function (json) {
+        var items = json && json.data ? json.data : json
+        if (!items || typeof items.length !== "number") return null
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i]
+          if (it && it.type === "anime-carousel" && it.options && it.options.name) {
+            state.rowOpts[rowKey(it.options.name)] = it.options
+          }
+        }
+        return null
+      })
+      .then(
+        function () {
+          homeItemsLoading = false
+        },
+        function (err) {
+          homeItemsLoading = false
+          if (!networkWarned) {
+            networkWarned = true
+            console.error("Could not read the carousel filters; replacement anime are disabled:", err)
+          }
+        }
+      )
+  }
+
+  function poolFor(key) {
+    var pool = state.pools[key]
+    if (!pool || (!pool.loading && Date.now() - pool.createdAt > POOL_TTL_MS)) {
+      pool = state.pools[key] = {
+        items: [],
+        nextPage: 2, // page 1 is what the carousel itself shows
+        exhausted: false,
+        loading: false,
+        createdAt: Date.now(),
+      }
+    }
+    return pool
+  }
+
+  function fetchPoolPage(key) {
+    var pool = poolFor(key)
+    var o = state.rowOpts[key]
+    if (!o) return
+    var res = $anilist.listAnime(
+      pool.nextPage,
+      undefined,
+      20,
+      o.sorting ? [o.sorting] : ["SCORE_DESC"],
+      o.status && o.status.length ? o.status : ["RELEASING", "FINISHED"],
+      o.genres && o.genres.length ? o.genres : undefined,
+      undefined,
+      o.season || undefined,
+      o.year ? o.year : undefined,
+      o.format || undefined,
+      o.isAdult || undefined
+    )
+    var media = (res && res.Page && res.Page.media) || []
+    var page = []
+    for (var i = 0; i < media.length; i++) {
+      var m = media[i]
+      if (!m || m.id === undefined || m.id === null) continue
+      var t = m.title || {}
+      page.push({
+        id: m.id,
+        idMal: m.idMal || 0,
+        title: t.userPreferred || t.romaji || t.english || "",
+        cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
+        season: m.season || "",
+        year: m.seasonYear || (m.startDate && m.startDate.year) || "",
+        score: m.meanScore || 0,
+      })
+    }
+    // The carousel itself sorts by mean score, so do the same.
+    page.sort(function (a, b) {
+      return b.score - a.score
+    })
+    pool.items = pool.items.concat(page)
+    pool.nextPage++
+    if (media.length < 20 || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
+  }
+
+  // Loads one more page in the background (spaced out to stay friendly to AniList).
+  function requestMorePool(key) {
+    var pool = poolFor(key)
+    if (pool.loading || pool.exhausted || !state.rowOpts[key]) return
+    pool.loading = true
+    ctx.setTimeout(
+      function () {
+        try {
+          fetchPoolPage(key)
+        } catch (e) {
+          pool.exhausted = true
+          console.error("Could not load more anime for this carousel:", e)
+        }
+        pool.loading = false
+        scheduleProcess(0)
+      },
+      pool.nextPage === 2 ? 50 : 1500
+    )
+  }
+
+  function availableFromPool(key, nativeIds) {
+    var pool = poolFor(key)
+    var out = []
+    for (var i = 0; i < pool.items.length; i++) {
+      var m = pool.items[i]
+      var id = String(m.id)
+      if (nativeIds[id]) continue
+      if (state.alIds[id]) continue
+      if (m.idMal && state.malIds[String(m.idMal)]) continue
+      if (state.pending[id]) continue
+      out.push(m)
+    }
+    return out
+  }
+
+  // A native card that is not on a list is used as the layout of extra cards.
+  function ensureTemplate() {
+    if (state.template) return Promise.resolve(null)
+    return ctx.dom
+      .queryOne(CARD_SELECTOR + ":not([data-list-data]):not([data-rw-extra])", { withInnerHTML: true })
+      .then(function (el) {
+        var inner = el && el.innerHTML
+        if (inner) state.template = { cls: (el.attributes && el.attributes["class"]) || "", inner: inner }
+        return null
+      })
+  }
+
+  function esc(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+  }
+
+  function capitalize(str) {
+    str = String(str || "").toLowerCase()
+    return str.charAt(0).toUpperCase() + str.slice(1)
+  }
+
+  function buildExtraHtml(m) {
+    var id = String(m.id)
+    var html = state.template.inner
+    html = html.replace(/<a\b[^>]*data-media-entry-card-body-link[^>]*>/, function (tag) {
+      return tag.replace(/href="[^"]*"/, 'href="/entry?id=' + id + '"')
+    })
+    html = html.replace(/(data-media-entry-card-title-section-title[^>]*>)[^<]*/, function (_, head) {
+      return head + esc(m.title)
+    })
+    html = html.replace(/(data-media-entry-card-title-section-year-season[^>]*>)[^<]*/, function (_, head) {
+      return head + esc((capitalize(m.season) + " " + (m.year || "")).trim())
+    })
+    if (m.cover) {
+      html = html.replace(/https:\/\/s\d+\.anilist\.co\/[^"'\s)&<]+/g, function () {
+        return m.cover
+      })
+    }
+    html = html.replace(/\balt="[^"]*"/g, 'alt="' + esc(m.title) + '"')
+    html = html.replace(/data-media-id="\d+"/g, 'data-media-id="' + id + '"')
+    return html
+  }
+
+  function createExtraEl(m) {
+    return ctx.dom.createElement("div").then(function (el) {
+      el.setAttribute("class", state.template.cls)
+      el.setAttribute("data-media-entry-card-container", "")
+      el.setAttribute("data-media-type", "anime")
+      el.setAttribute("data-media-id", String(m.id))
+      if (m.idMal) el.setAttribute("data-media-mal-id", String(m.idMal))
+      el.setAttribute("data-rw-extra", String(m.id))
+      el.setInnerHTML(buildExtraHtml(m))
+      return el
+    })
+  }
+
+  // Makes the extra cards in the DOM match what the carousel needs right now.
+  function reconcileExtras(key, cards, extras, needed, nativeIds) {
+    var opts = state.rowOpts[key]
+    var desired = []
+    var prep = Promise.resolve(null)
+
+    if (needed > 0) {
+      if (!opts) {
+        if (Date.now() - homeItemsAt > HOME_ITEMS_RETRY_MS) {
+          loadHomeItems().then(function () {
+            scheduleProcess(0)
+          })
+        }
+      } else {
+        prep = ensureTemplate().then(function () {
+          if (!state.template) return null
+          var avail = availableFromPool(key, nativeIds)
+          desired = avail.slice(0, needed)
+          if (avail.length < needed + EXTRA_BUFFER) requestMorePool(key)
+          return null
+        })
+      }
+    }
+
+    return prep.then(function () {
+      var want = {}
+      for (var i = 0; i < desired.length; i++) want[String(desired[i].id)] = true
+
+      var have = {}
+      var anchor = null
+      for (var c = 0; c < cards.length; c++) {
+        var attrs = cards[c].attributes || {}
+        var extraId = attrs["data-rw-extra"]
+        if (extraId) {
+          if (!want[extraId]) {
+            cards[c].remove()
+            continue
+          }
+          have[extraId] = true
+        }
+        anchor = cards[c]
+      }
+      if (!anchor) return null
+
+      function add(j) {
+        if (j >= desired.length) return Promise.resolve(null)
+        var m = desired[j]
+        if (have[String(m.id)]) return add(j + 1)
+        return createExtraEl(m).then(function (el) {
+          anchor.after(el)
+          anchor = el
+          return add(j + 1)
+        })
+      }
+      return add(0)
+    })
   }
 
   // ---- home carousels ------------------------------------------------------
@@ -644,23 +925,33 @@ function init() {
   }
 
   // Decides which cards of one carousel are visible: skip the ones on a list
-  // (when exclusion is on), then keep at most `limit` of the rest. The cards
-  // after the limit stay loaded, so they take the place of anything hidden.
+  // (when exclusion is on), keep at most `limit` of the rest, and when fewer
+  // than the target remain, fill the gap with extra anime from the same search.
   function processRow(row) {
     return row.query(ROW_CARD_SELECTOR).then(function (cards) {
       if (!cards || cards.length === 0) return null
       return row.query("h2").then(function (titles) {
         var nameP = titles && titles[0] ? titles[0].getText() : Promise.resolve("")
         return nameP.then(function (name) {
+          var key = rowKey(name)
           var settings = getRow(name)
+          var natives = []
+          var extras = []
+          for (var k = 0; k < cards.length; k++) {
+            var a0 = cards[k].attributes || {}
+            if (a0["data-rw-extra"]) extras.push(cards[k])
+            else natives.push(cards[k])
+          }
           var shown = 0
+          var nativeIds = {}
 
           function step(i) {
-            if (i >= cards.length) return Promise.resolve(null)
-            var card = cards[i]
+            if (i >= natives.length) return Promise.resolve(null)
+            var card = natives[i]
             var attrs = card.attributes || {}
             var hidden = attrs["data-rw-hidden"] === "true"
             var hasId = !!(attrs["data-media-id"] || attrs["data-media-mal-id"])
+            if (attrs["data-media-id"]) nativeIds[String(attrs["data-media-id"])] = true
 
             var listedP = !settings.exclude
               ? Promise.resolve(false)
@@ -682,7 +973,12 @@ function init() {
               return step(i + 1)
             })
           }
-          return step(0)
+
+          return step(0).then(function () {
+            var target = settings.limit > 0 ? settings.limit : natives.length
+            var needed = Math.max(0, target - shown)
+            return reconcileExtras(key, cards, extras, needed, nativeIds)
+          })
         })
       })
     })
@@ -774,6 +1070,9 @@ function init() {
   ctx.dom.onReady(function () {
     startObservers()
     scheduleProcess(0)
+    loadHomeItems().then(function () {
+      scheduleProcess(0)
+    })
   })
 
   ctx.dom.onMainTabReady(function () {
