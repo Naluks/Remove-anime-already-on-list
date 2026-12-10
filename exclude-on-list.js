@@ -1084,41 +1084,104 @@ function init() {
 
   // Click handlers can only be attached once the card is in the page.
   function wireExtra(m, uid) {
-    try {
-      ctx.dom.asElement("rw-open-" + uid).addEventListener("click", function () {
-        ctx.screen.navigateTo("/entry", { id: String(m.id) })
-      })
-      ctx.dom.asElement("rw-add-" + uid).addEventListener("click", function () {
-        addToAniList(m)
-      })
-      ctx.dom.asElement("rw-hide-" + uid).addEventListener("click", function () {
-        state.hidden[String(m.id)] = m.native || m.title || String(m.id)
-        saveHidden()
-        refreshControls()
-        scheduleProcess(0)
-      })
-    } catch (err) {
-      console.error("exclude-anime-on-list: could not wire the card buttons:", err)
-    }
+    // A moment later, so the card is certainly in the page.
+    ctx.setTimeout(function () {
+      try {
+        ctx.dom.asElement("rw-open-" + uid).addEventListener("click", function () {
+          ctx.screen.navigateTo("/entry", { id: String(m.id) })
+        })
+        ctx.dom.asElement("rw-add-" + uid).addEventListener("click", function () {
+          try {
+            addToAniList(m)
+          } catch (err) {
+            ctx.toast.error("Could not open the AniList window: " + errText(err))
+            console.error("exclude-anime-on-list: add window failed:", err)
+          }
+        })
+        ctx.dom.asElement("rw-hide-" + uid).addEventListener("click", function () {
+          state.hidden[String(m.id)] = m.native || m.title || String(m.id)
+          saveHidden()
+          refreshControls()
+          scheduleProcess(0)
+        })
+      } catch (err) {
+        console.error("exclude-anime-on-list: could not wire the card buttons:", err)
+      }
+    }, 60)
   }
 
-  function addToAniList(m) {
-    var id = String(m.id)
+  // ---- "add to AniList" window ------------------------------------------------
+
+  var STATUS_OPTIONS = [
+    { label: "Planning", value: "PLANNING" },
+    { label: "Watching", value: "CURRENT" },
+    { label: "Completed", value: "COMPLETED" },
+    { label: "Repeating", value: "REPEATING" },
+    { label: "Paused", value: "PAUSED" },
+    { label: "Dropped", value: "DROPPED" },
+  ]
+  var addTarget = ctx.state(null)
+  var statusRef = ctx.fieldRef("PLANNING")
+  var scoreRef = ctx.fieldRef("")
+  var progressRef = ctx.fieldRef("0")
+  var addModal = ctx.newModal({ title: "Exclude Anime on List" })
+
+  addModal.render(function () {
+    var target = addTarget.get()
+    return addModal.stack([
+      addModal.text("Add to AniList"),
+      addModal.text(String(target && target.title ? target.title : "Anime")),
+      addModal.select("Status", { fieldRef: statusRef, options: STATUS_OPTIONS }),
+      addModal.flex(
+        [
+          addModal.input("Score (0-10)", { fieldRef: scoreRef }),
+          addModal.input("Progress", { fieldRef: progressRef }),
+        ],
+        { gap: 2 }
+      ),
+      addModal.button("Save", { onClick: "exclude-add-save", intent: "primary" }),
+    ])
+  })
+
+  ctx.registerEventHandler("exclude-add-save", function () {
+    var m = addTarget.get()
+    if (!m) return
+    var progress = Math.max(0, parseInt(progressRef.current, 10) || 0)
+    var score = Math.max(0, Math.min(10, Number(String(scoreRef.current).replace(",", ".")) || 0))
     try {
-      $anilist.updateEntry(m.id, "PLANNING", undefined, undefined, undefined, undefined)
+      $anilist.updateEntry(
+        m.id,
+        statusRef.current || "PLANNING",
+        score ? Math.round(score * 10) : undefined,
+        progress,
+        undefined,
+        undefined
+      )
     } catch (err) {
+      ctx.toast.error("Could not update AniList: " + errText(err))
       console.error("exclude-anime-on-list: could not add the anime to AniList:", err)
       return
     }
+    var id = String(m.id)
     state.pending[id] = Date.now()
     state.alIds[id] = true
     safeSet(AL_IDS_KEY, state.alIds)
+    ctx.toast.success("AniList updated")
+    addModal.close()
     scheduleProcess(0)
     ctx.setTimeout(function () {
       try {
         $anilist.refreshAnimeCollection()
       } catch (e) {}
-    }, 1500)
+    }, 300)
+  })
+
+  function addToAniList(m) {
+    addTarget.set({ id: m.id, title: m.native || m.title })
+    statusRef.setValue("PLANNING")
+    scoreRef.setValue("")
+    progressRef.setValue("0")
+    addModal.open()
   }
 
   // Makes the extra cards in the DOM match what the carousel needs right now.
