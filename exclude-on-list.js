@@ -51,6 +51,7 @@ function init() {
   var MAL_IDS_KEY = "exclude_anime_on_list_mal_ids_v2"
   var TITLES_KEY = "exclude_anime_on_list_titles_v2"
   var ROW_SETTINGS_KEY = "exclude_anime_on_list_rows_v1"
+  var HIDDEN_KEY = "exclude_anime_on_list_hidden_v1"
   var MAX_SHOWS = 50
   var PENDING_TTL_MS = 2 * 60 * 1000
 
@@ -61,7 +62,9 @@ function init() {
     diag: {}, // per carousel: what the replacement logic is doing
     diagFilters: "",
     apiBase: "",
-    rowOpts: {}, // carousel filters from the server, by row key
+    rowOpts: {}, // carousel filters from the server, by row key (key#N for carousels sharing a name)
+    rowOptsList: {}, // all filters of carousels sharing a name, in layout order
+    hidden: {}, // anime the user hid with the eye button: { id: title }
     pools: {}, // extra anime already fetched, by row key
     template: null, // layout copied from a native card
     pending: {}, // anime just added from the UI, hidden before AniList confirms: { id: timestamp }
@@ -92,6 +95,9 @@ function init() {
     var rows = safeGet(ROW_SETTINGS_KEY)
     if (rows && typeof rows === "object") state.rows = rows
 
+    var hid = safeGet(HIDDEN_KEY)
+    if (hid && typeof hid === "object") state.hidden = hid
+
     var al = safeGet(AL_IDS_KEY)
     if (al && typeof al === "object") state.alIds = al
     var mal = safeGet(MAL_IDS_KEY)
@@ -103,6 +109,14 @@ function init() {
     if (typeof acct === "string") state.accountName = acct
     var sync = safeGet(LAST_SYNC_KEY)
     if (typeof sync === "string") state.lastSyncText = sync
+  }
+
+  function saveHidden() {
+    safeSet(HIDDEN_KEY, state.hidden)
+  }
+
+  function hiddenCount() {
+    return Object.keys(state.hidden).length
   }
 
   function normalizeTitle(str) {
@@ -336,6 +350,7 @@ function init() {
       controls.toggleBtn.setText(row.exclude ? "Enabled" : "Disabled")
       controls.toggleBtn.setCssText(row.exclude ? ENABLED_CSS : DISABLED_CSS)
       controls.countVal.setText(limitText(row.limit))
+      controls.manageBtn.setText(controls.hiddenOpen ? "Close" : "Manage (" + hiddenCount() + ")")
       controls.diag.setText(
         "Replacement anime: " + (state.diag[rowKey(controls.key)] || state.diagFilters || "waiting for the home screen...")
       )
@@ -409,6 +424,12 @@ function init() {
       ["span", "min-width:3.5rem;text-align:center;font-size:0.875rem;font-weight:600;color:#fff", limitText(start.limit)], // 16 value
       ["button", STEP_CSS, "+"], // 17 plus
       ["p", "font-size:0.75rem;opacity:0.75;margin-top:0.3rem", ""], // 18 replacement status
+      ["div", ROW_CSS], // 19 row C (hidden anime)
+      ["div", "flex:1"], // 20 left C
+      ["div", TITLE_CSS, "Hidden anime"], // 21 title C
+      ["p", DESC_CSS, "Anime you hid with the eye button on a replacement card. Unhide them here."], // 22 desc C
+      ["button", SYNC_CSS, "Manage"], // 23 manage button
+      ["div", "display:flex;flex-direction:column;gap:0.35rem;margin-top:0.5rem"], // 24 hidden list
     ]).then(function (els) {
       var wrap = els[0]
       wrap.setAttribute(CONTROL_ATTR, "true")
@@ -435,8 +456,16 @@ function init() {
       els[10].append(els[11])
       els[10].append(els[14])
 
+      els[23].setAttribute("type", "button")
+      els[20].append(els[21])
+      els[20].append(els[22])
+      els[19].append(els[20])
+      els[19].append(els[23])
+
       wrap.append(els[1])
       wrap.append(els[10])
+      wrap.append(els[19])
+      wrap.append(els[24])
 
       var c = {
         key: startKey,
@@ -447,7 +476,66 @@ function init() {
         toggleBtn: els[9],
         countVal: els[16],
         diag: els[18],
+        manageBtn: els[23],
+        hiddenList: els[24],
+        hiddenOpen: false,
+        hiddenEls: [],
       }
+
+      function rebuildHiddenList() {
+        for (var r = 0; r < c.hiddenEls.length; r++) {
+          try {
+            c.hiddenEls[r].remove()
+          } catch (e) {}
+        }
+        c.hiddenEls = []
+        if (!c.hiddenOpen) return
+        var ids = Object.keys(state.hidden)
+        if (ids.length === 0) {
+          ctx.dom.createElement("p").then(function (p) {
+            p.setCssText("font-size:0.75rem;opacity:0.7")
+            p.setText("No hidden anime.")
+            c.hiddenList.append(p)
+            c.hiddenEls.push(p)
+          })
+          return
+        }
+        function addItem(i) {
+          if (i >= ids.length || !c.hiddenOpen) return
+          var id = ids[i]
+          ctx.dom.createElement("div").then(function (row) {
+            row.setCssText("display:flex;align-items:center;gap:0.5rem;font-size:0.8rem")
+            return ctx.dom.createElement("span").then(function (label) {
+              label.setCssText("flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap")
+              label.setText(String(state.hidden[id] || id))
+              return ctx.dom.createElement("button").then(function (btn) {
+                btn.setCssText(SYNC_CSS)
+                btn.setAttribute("type", "button")
+                btn.setText("Unhide")
+                btn.addEventListener("click", function () {
+                  delete state.hidden[id]
+                  saveHidden()
+                  rebuildHiddenList()
+                  refreshControls()
+                  scheduleProcess(0)
+                })
+                row.append(label)
+                row.append(btn)
+                c.hiddenList.append(row)
+                c.hiddenEls.push(row)
+                addItem(i + 1)
+              })
+            })
+          })
+        }
+        addItem(0)
+      }
+
+      c.manageBtn.addEventListener("click", function () {
+        c.hiddenOpen = !c.hiddenOpen
+        rebuildHiddenList()
+        refreshControls()
+      })
 
       // Re-read the Name field so the right carousel gets the change even if
       // the user renamed it while the dialog is open.
@@ -679,11 +767,20 @@ function init() {
         var items = json && json.data ? json.data : json
         if (!items || typeof items.length !== "number") throw new Error("unexpected response from the server")
         var found = 0
+        var seenNames = {}
         for (var i = 0; i < items.length; i++) {
           var it = items[i]
           if (it && it.type === "anime-carousel" && it.options && it.options.name) {
-            state.rowOpts[rowKey(it.options.name)] = it.options
+            var hk = rowKey(it.options.name)
+            if (!seenNames[hk]) seenNames[hk] = []
+            seenNames[hk].push(it.options)
             found++
+          }
+        }
+        state.rowOptsList = seenNames
+        for (var nk in seenNames) {
+          for (var ni = 0; ni < seenNames[nk].length; ni++) {
+            state.rowOpts[ni === 0 ? nk : nk + "#" + ni] = seenNames[nk][ni]
           }
         }
         setFiltersDiag("filters loaded for " + found + " carousel(s)")
@@ -796,6 +893,9 @@ function init() {
             id: m.id,
             idMal: m.idMal || 0,
             title: t.userPreferred || t.romaji || t.english || "",
+            native: t.native || "",
+            english: t.english || "",
+            romaji: t.romaji || "",
             cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
             season: m.season || "",
             year: m.seasonYear || (m.startDate && m.startDate.year) || "",
@@ -853,6 +953,7 @@ function init() {
       var id = String(m.id)
       if (nativeIds[id]) continue
       if (state.alIds[id]) continue
+      if (state.hidden[id]) continue
       if (m.idMal && state.malIds[String(m.idMal)]) continue
       if (state.pending[id]) continue
       out.push(m)
@@ -885,47 +986,139 @@ function init() {
     return str.charAt(0).toUpperCase() + str.slice(1)
   }
 
-  function buildExtraHtml(m) {
-    var id = String(m.id)
-    var html = state.template.inner
-    html = html.replace(/<a\b[^>]*data-media-entry-card-body-link[^>]*>/, function (tag) {
-      // No href: a plain link would reload the whole page. Clicks are handled by createExtraEl.
-      return tag.replace(/\s*href="[^"]*"/, "")
-    })
-    html = html.replace(/(data-media-entry-card-title-section-title[^>]*>)[^<]*/, function (_, head) {
-      return head + esc(m.title)
-    })
-    html = html.replace(/(data-media-entry-card-title-section-year-season[^>]*>)[^<]*/, function (_, head) {
-      return head + esc((capitalize(m.season) + " " + (m.year || "")).trim())
-    })
-    if (m.cover) {
-      html = html.replace(/https:\/\/s\d+\.anilist\.co\/[^"'\s)&<]+/g, function () {
-        return m.cover
+  var XCSS =
+    ".rw-xcard{position:relative}" +
+    ".rw-cover{position:relative;aspect-ratio:6/8;border-radius:var(--radius,0.5rem);overflow:hidden;background:#161616}" +
+    ".rw-cover img{width:100%;height:100%;object-fit:cover;transition:transform .3s;pointer-events:none;-webkit-user-drag:none}" +
+    ".rw-xcard:hover .rw-cover img{transform:scale(1.08)}" +
+    ".rw-over{position:absolute;inset:0;opacity:0;transition:opacity .15s;pointer-events:none;" +
+    "background:linear-gradient(to top,rgba(0,0,0,.95),rgba(0,0,0,.55) 60%,rgba(0,0,0,.7));" +
+    "display:flex;flex-direction:column;justify-content:flex-end;padding:.6rem;gap:.25rem}" +
+    ".rw-xcard:hover .rw-over{opacity:1!important}" +
+    ".rw-jp{font-size:1.2rem;font-weight:800;line-height:1.2;color:#fff;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}" +
+    ".rw-en{font-size:.78rem;line-height:1.25;color:rgba(255,255,255,.75);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}" +
+    ".rw-meta{font-size:.75rem;color:rgba(255,255,255,.6)}" +
+    ".rw-foot{display:flex;align-items:center;gap:.5rem;margin-top:.35rem}" +
+    ".rw-btn{pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:.5rem;background:rgba(255,255,255,.16);color:#fff;cursor:pointer}" +
+    ".rw-btn:hover{background:rgba(255,255,255,.3)}" +
+    ".rw-btn.rw-danger:hover{background:rgba(239,68,68,.6)}" +
+    ".rw-mean{margin:0 auto;font-size:.8rem;font-weight:600;padding:.15rem .5rem;border-radius:9999px;background:rgba(0,0,0,.45);color:#6ee7b7}"
+
+  var ICON_ADD =
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>'
+  var ICON_HIDE =
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.5 7.6A14 14 0 0 0 2.5 12C3.5 14 7 18 12 18a9.7 9.7 0 0 0 4-.9"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/></svg>'
+
+  var styleState = 0 // 0 = not added, 1 = adding, 2 = added
+  var cardUid = 0
+
+  function ensureStyle() {
+    if (styleState !== 0) return Promise.resolve(null)
+    styleState = 1
+    return ctx.dom
+      .createElement("style")
+      .then(function (el) {
+        el.setText(XCSS)
+        return ctx.dom.queryOne("head").then(function (head) {
+          if (head) {
+            head.append(el)
+            return null
+          }
+          return ctx.dom.queryOne("body").then(function (body) {
+            if (body) body.append(el)
+            return null
+          })
+        })
       })
-    }
-    html = html.replace(/\balt="[^"]*"/g, 'alt="' + esc(m.title) + '"')
-    html = html.replace(/data-media-id="\d+"/g, 'data-media-id="' + id + '"')
-    return html
+      .then(
+        function () {
+          styleState = 2
+        },
+        function (err) {
+          styleState = 0
+          console.error("exclude-anime-on-list: could not add the card styles:", err)
+        }
+      )
+  }
+
+  function buildExtraHtml(m, uid) {
+    var jp = m.native || m.title
+    var en = m.english && m.english !== jp ? m.english : m.romaji && m.romaji !== jp ? m.romaji : ""
+    if (!en && m.title && m.title !== jp) en = m.title
+    var season = (capitalize(m.season) + " " + (m.year || "")).trim()
+    var img = m.cover ? '<img src="' + esc(m.cover) + '" alt="' + esc(m.title) + '" loading="lazy">' : ""
+    var mean = m.score ? '<div class="rw-mean">&#9829; ' + m.score / 10 + "</div>" : '<div style="flex:1"></div>'
+    return (
+      '<div class="rw-cover">' +
+      img +
+      '<div id="rw-open-' + uid + '" style="position:absolute;inset:0;z-index:1;cursor:pointer"></div>' +
+      '<div class="rw-over" style="z-index:3;opacity:0">' +
+      '<div class="rw-jp">' + esc(jp) + "</div>" +
+      (en ? '<div class="rw-en">' + esc(en) + "</div>" : "") +
+      (season ? '<div class="rw-meta">' + esc(season) + "</div>" : "") +
+      '<div class="rw-foot">' +
+      '<div id="rw-add-' + uid + '" class="rw-btn" title="Add to my AniList (Planning)">' + ICON_ADD + "</div>" +
+      mean +
+      '<div id="rw-hide-' + uid + '" class="rw-btn rw-danger" title="Hide this anime (you can unhide it in the carousel settings)">' + ICON_HIDE + "</div>" +
+      "</div></div></div>" +
+      '<p class="text-pretty font-medium text-sm lg:text-[1rem] line-clamp-2" style="padding-top:0.5rem">' + esc(m.title) + "</p>" +
+      '<p class="text-sm text-[--muted]">' + esc(season) + "</p>"
+    )
   }
 
   function createExtraEl(m) {
-    return ctx.dom.createElement("div").then(function (el) {
-      el.setAttribute("class", state.template.cls)
-      el.setAttribute("data-media-entry-card-container", "")
-      el.setAttribute("data-media-type", "anime")
-      el.setAttribute("data-media-id", String(m.id))
-      if (m.idMal) el.setAttribute("data-media-mal-id", String(m.idMal))
-      el.setAttribute("data-rw-extra", String(m.id))
-      el.setInnerHTML(buildExtraHtml(m))
-      el.setCssText("cursor:pointer")
-      el.addEventListener("click", function (ev) {
-        try {
-          if (ev && ev.preventDefault) ev.preventDefault()
-        } catch (e) {}
+    return ensureStyle().then(function () {
+      return ctx.dom.createElement("div").then(function (el) {
+        var uid = ++cardUid
+        el.setAttribute("class", state.template.cls + " rw-xcard")
+        el.setAttribute("data-media-entry-card-container", "")
+        el.setAttribute("data-media-type", "anime")
+        el.setAttribute("data-media-id", String(m.id))
+        if (m.idMal) el.setAttribute("data-media-mal-id", String(m.idMal))
+        el.setAttribute("data-rw-extra", String(m.id))
+        el.setInnerHTML(buildExtraHtml(m, uid))
+        return { el: el, uid: uid }
+      })
+    })
+  }
+
+  // Click handlers can only be attached once the card is in the page.
+  function wireExtra(m, uid) {
+    try {
+      ctx.dom.asElement("rw-open-" + uid).addEventListener("click", function () {
         ctx.screen.navigateTo("/entry", { id: String(m.id) })
       })
-      return el
-    })
+      ctx.dom.asElement("rw-add-" + uid).addEventListener("click", function () {
+        addToAniList(m)
+      })
+      ctx.dom.asElement("rw-hide-" + uid).addEventListener("click", function () {
+        state.hidden[String(m.id)] = m.native || m.title || String(m.id)
+        saveHidden()
+        refreshControls()
+        scheduleProcess(0)
+      })
+    } catch (err) {
+      console.error("exclude-anime-on-list: could not wire the card buttons:", err)
+    }
+  }
+
+  function addToAniList(m) {
+    var id = String(m.id)
+    try {
+      $anilist.updateEntry(m.id, "PLANNING", undefined, undefined, undefined, undefined)
+    } catch (err) {
+      console.error("exclude-anime-on-list: could not add the anime to AniList:", err)
+      return
+    }
+    state.pending[id] = Date.now()
+    state.alIds[id] = true
+    safeSet(AL_IDS_KEY, state.alIds)
+    scheduleProcess(0)
+    ctx.setTimeout(function () {
+      try {
+        $anilist.refreshAnimeCollection()
+      } catch (e) {}
+    }, 1500)
   }
 
   // Makes the extra cards in the DOM match what the carousel needs right now.
@@ -956,7 +1149,7 @@ function init() {
           if (avail.length < needed + EXTRA_BUFFER) requestMorePool(key)
           var pool = poolFor(key)
           if (desired.length >= needed) {
-            setDiag(key, "showing " + desired.length + " extra anime")
+            setDiag(key, "showing " + desired.length + " extra anime (status: " + (opts.status && opts.status.length ? opts.status.join(", ") : "RELEASING, FINISHED") + ")")
           } else if (pool.exhausted) {
             setDiag(key, "AniList has no more matching anime (showing " + desired.length + " extra)")
           } else if (!pool.loading && pool.items.length === 0) {
@@ -993,9 +1186,10 @@ function init() {
         if (j >= desired.length) return Promise.resolve(null)
         var m = desired[j]
         if (have[String(m.id)]) return add(j + 1)
-        return createExtraEl(m).then(function (el) {
-          anchor.after(el)
-          anchor = el
+        return createExtraEl(m).then(function (made) {
+          anchor.after(made.el)
+          anchor = made.el
+          wireExtra(m, made.uid)
           return add(j + 1)
         })
       }
@@ -1021,6 +1215,7 @@ function init() {
   function isListed(attrs) {
     var id = attrs["data-media-id"]
     var mal = attrs["data-media-mal-id"]
+    if (id && state.hidden[String(id)]) return true
     if (id && state.alIds[String(id)]) return true
     if (mal && state.malIds[String(mal)]) return true
     if (id && state.pending[String(id)]) {
@@ -1055,7 +1250,7 @@ function init() {
   // Decides which cards of one carousel are visible: skip the ones on a list
   // (when exclusion is on), keep at most `limit` of the rest, and when fewer
   // than the target remain, fill the gap with extra anime from the same search.
-  function processRow(row) {
+  function processRow(row, seen) {
     return row.query(ROW_CARD_SELECTOR).then(function (cards) {
       if (!cards || cards.length === 0) return null
       return row.query("h2").then(function (titles) {
@@ -1063,6 +1258,10 @@ function init() {
         return nameP.then(function (name) {
           var key = rowKey(name)
           var settings = getRow(name)
+          var occ = seen[key] || 0
+          seen[key] = occ + 1
+          var poolKey = occ > 0 ? key + "#" + occ : key
+          if (occ > 0 && !state.rowOpts[poolKey] && state.rowOpts[key]) state.rowOpts[poolKey] = state.rowOpts[key]
           var natives = []
           var extras = []
           for (var k = 0; k < cards.length; k++) {
@@ -1105,7 +1304,7 @@ function init() {
           return step(0).then(function () {
             var target = settings.limit > 0 ? settings.limit : natives.length
             var needed = Math.max(0, target - shown)
-            return reconcileExtras(key, cards, extras, needed, nativeIds)
+            return reconcileExtras(poolKey, cards, extras, needed, nativeIds)
           })
         })
       })
@@ -1114,9 +1313,10 @@ function init() {
 
   function processAllRows() {
     return ctx.dom.query(ROW_SELECTOR).then(function (rows) {
+      var seen = {}
       function next(i) {
         if (!rows || i >= rows.length) return Promise.resolve(null)
-        return processRow(rows[i]).then(function () {
+        return processRow(rows[i], seen).then(function () {
           return next(i + 1)
         })
       }
