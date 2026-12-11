@@ -52,6 +52,9 @@ function init() {
   var TITLES_KEY = "exclude_anime_on_list_titles_v2"
   var ROW_SETTINGS_KEY = "exclude_anime_on_list_rows_v1"
   var HIDDEN_KEY = "exclude_anime_on_list_hidden_v1"
+  var POOL_STORE_KEY = "exclude_anime_on_list_pool_v1"
+  var ADDED_KEY = "exclude_anime_on_list_added_v1"
+  var POOL_STORE_TTL_MS = 6 * 60 * 60 * 1000
   var SEARCH_MODE_KEY = "exclude_anime_on_list_search_mode_v1"
   var MAX_SHOWS = 50
   var PENDING_TTL_MS = 2 * 60 * 1000
@@ -179,6 +182,11 @@ function init() {
           for (var k = 0; k < syn.length; k++) addTitle(syn[k])
         }
       }
+    }
+
+    var added = safeGet(ADDED_KEY) || {}
+    for (var ad in added) {
+      if (Date.now() - added[ad] < 10 * 24 * 60 * 60 * 1000) alIds[ad] = true
     }
 
     if (count > 0) {
@@ -835,8 +843,44 @@ function init() {
         loading: false,
         createdAt: Date.now(),
       }
+      restorePool(key, pool)
     }
     return pool
+  }
+
+  // Results are kept between restarts, so opening Seanime doesn't ask AniList again.
+  function poolSig(key) {
+    return JSON.stringify(state.rowOpts[key] || {})
+  }
+
+  function restorePool(key, pool) {
+    if (!state.rowOpts[key]) return
+    var store = safeGet(POOL_STORE_KEY)
+    var e = store && store[key]
+    if (!e || e.sig !== poolSig(key) || Date.now() - e.at > POOL_STORE_TTL_MS || !e.items || !e.items.length) return
+    pool.items = e.items
+    pool.nextPage = e.nextPage || 2
+    pool.exhausted = !!e.exhausted
+    pool.onList = !!e.onList
+    pool.source = e.source || "saved results"
+    pool.seen = {}
+    for (var i = 0; i < pool.items.length; i++) pool.seen[String(pool.items[i].id)] = true
+  }
+
+  function savePool(key) {
+    var pool = state.pools[key]
+    if (!pool || !pool.items.length || !state.rowOpts[key]) return
+    var store = safeGet(POOL_STORE_KEY) || {}
+    store[key] = {
+      sig: poolSig(key),
+      at: Date.now(),
+      items: pool.items.slice(0, 80),
+      nextPage: pool.nextPage,
+      exhausted: pool.exhausted,
+      onList: !!pool.onList,
+      source: pool.source || "",
+    }
+    safeSet(POOL_STORE_KEY, store)
   }
 
   // Same request the Seanime search page uses (POST /api/v1/anilist/list-anime on the local server).
@@ -987,14 +1031,14 @@ function init() {
         pool.items = pool.items.concat(list)
         pool.nextPage++
         pool.failures = 0
-        if (media.length < POOL_PER_PAGE || pool.nextPage > (pool.onList ? 3 : MAX_POOL_PAGE)) pool.exhausted = true
+        if (media.length < POOL_PER_PAGE || pool.nextPage > (pool.onList ? 2 : MAX_POOL_PAGE)) pool.exhausted = true
         return null
       })
   }
 
   // Loads one more page in the background (spaced out to stay friendly to AniList).
   // ---- one AniList request at a time, spaced out (avoids Seanime's "rate limit" toasts) ----------
-  var ANI_SPACING_MS = 2500
+  var ANI_SPACING_MS = 4000
   var ANI_PRIORITY_SPACING_MS = 700
   var aniQueue = []
   var aniBusy = false
@@ -1044,6 +1088,7 @@ function init() {
     })
       .then(
         function () {
+          savePool(key)
           setDiag(key, "loaded " + pool.items.length + " candidates from " + (pool.source || "AniList") + " (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
         },
         function (e) {
@@ -1104,6 +1149,9 @@ function init() {
 
   var XCSS =
     ".rw-xcard{position:relative}" +
+    ".rw-skel{display:flex;align-items:center;justify-content:center}" +
+    ".rw-spin{width:28px;height:28px;border:3px solid rgba(255,255,255,.15);border-top-color:#8b7cf6;border-radius:50%;animation:rw-rot .8s linear infinite}" +
+    "@keyframes rw-rot{to{transform:rotate(360deg)}}" +
     "[data-search-page-list][data-rw-search-on]>:not([data-rw-search-results]){position:absolute!important;left:-9999px!important;top:0!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important}" +
     ".rw-cover{position:relative;aspect-ratio:6/8;border-radius:var(--radius,0.5rem);overflow:hidden;background:#161616}" +
     ".rw-cover img{width:100%;height:100%;object-fit:cover;transition:transform .3s;pointer-events:none;-webkit-user-drag:none}" +
@@ -1286,14 +1334,12 @@ function init() {
     state.pending[id] = Date.now()
     state.alIds[id] = true
     safeSet(AL_IDS_KEY, state.alIds)
+    var addedIds = safeGet(ADDED_KEY) || {}
+    addedIds[id] = Date.now()
+    safeSet(ADDED_KEY, addedIds)
     ctx.toast.success("AniList updated")
     addModal.close()
     scheduleProcess(0)
-    ctx.setTimeout(function () {
-      try {
-        $anilist.refreshAnimeCollection()
-      } catch (e) {}
-    }, 300)
   })
 
   function addToAniList(m) {
@@ -1346,14 +1392,31 @@ function init() {
     }
 
     return prep.then(function () {
+      var pool = opts ? poolFor(key) : null
+      var showLoading = !!(
+        opts &&
+        state.template &&
+        needed > 0 &&
+        pool &&
+        !pool.exhausted &&
+        desired.length < needed &&
+        (pool.loading || (pool.items.length === 0 && !(pool.failures > 0)))
+      )
+
       var want = {}
       for (var i = 0; i < desired.length; i++) want[String(desired[i].id)] = true
 
       var have = {}
       var anchor = null
+      var hasLoading = false
       for (var c = 0; c < cards.length; c++) {
         var attrs = cards[c].attributes || {}
         var extraId = attrs["data-rw-extra"]
+        if (extraId === "__loading") {
+          if (showLoading && !hasLoading) hasLoading = true
+          else cards[c].remove()
+          continue
+        }
         if (extraId) {
           if (!want[extraId]) {
             cards[c].remove()
@@ -1365,21 +1428,49 @@ function init() {
       }
       if (!anchor) return null
 
-      function add(j) {
-        if (j >= desired.length) return Promise.resolve(null)
-        var m = desired[j]
-        if (have[String(m.id)]) return add(j + 1)
-        return createExtraEl(m).then(function (made) {
-          anchor.after(made.el)
-          anchor = made.el
-          wireExtra(m, made.uid, made.el)
-          return add(j + 1)
+      // Build every missing card first, then put them all in the row together.
+      var missing = []
+      for (var d = 0; d < desired.length; d++) if (!have[String(desired[d].id)]) missing.push(desired[d])
+      var built = []
+      function build(j) {
+        if (j >= missing.length) return Promise.resolve(null)
+        return createExtraEl(missing[j]).then(function (made) {
+          built.push({ m: missing[j], made: made })
+          return build(j + 1)
         })
       }
-      return add(0)
+
+      return build(0)
+        .then(function () {
+          for (var k = 0; k < built.length; k++) {
+            anchor.after(built[k].made.el)
+            anchor = built[k].made.el
+            wireExtra(built[k].m, built[k].made.uid, built[k].made.el)
+          }
+          if (showLoading && !hasLoading) return createLoadingCard().then(function (el) {
+            anchor.after(el)
+            return null
+          })
+          return null
+        })
     })
   }
 
+  function createLoadingCard() {
+    return ensureStyle().then(function () {
+      return ctx.dom.createElement("div").then(function (el) {
+        el.setAttribute("class", state.template.cls + " rw-xcard")
+        el.setAttribute("data-media-entry-card-container", "")
+        el.setAttribute("data-media-type", "anime")
+        el.setAttribute("data-rw-extra", "__loading")
+        el.setInnerHTML(
+          '<div class="rw-cover rw-skel"><div class="rw-spin"></div></div>' +
+            '<p class="text-sm" style="padding-top:0.5rem;opacity:0.7">Loading more anime...</p>'
+        )
+        return el
+      })
+    })
+  }
 
   // ---- search page: "My list" filter ----------------------------------------------
 
@@ -1580,7 +1671,7 @@ function init() {
         SR.wrap.remove()
       } catch (e) {}
     }
-    SR.wrap = SR.grid = SR.moreWrap = SR.moreBtn = SR.note = null
+    SR.wrap = SR.grid = SR.moreWrap = SR.moreBtn = SR.note = SR.spin = null
     SR.items = []
     SR.seen = {}
     SR.page = 0
@@ -1589,6 +1680,24 @@ function init() {
     SR.error = ""
     SR.rendered = 0
     SR.els = {}
+  }
+
+  var SR_CACHE = {}
+  var SR_CACHE_ORDER = []
+
+  function searchCacheSave(sig) {
+    if (!SR_CACHE[sig]) SR_CACHE_ORDER.push(sig)
+    SR_CACHE[sig] = { items: SR.items.slice(), page: SR.page, hasNext: SR.hasNext, at: Date.now() }
+    while (SR_CACHE_ORDER.length > 8) delete SR_CACHE[SR_CACHE_ORDER.shift()]
+  }
+
+  function searchCacheLoad(sig) {
+    var c = SR_CACHE[sig]
+    if (!c || Date.now() - c.at > 10 * 60 * 1000) return
+    SR.items = c.items.slice()
+    SR.page = c.page
+    SR.hasNext = c.hasNext
+    for (var i = 0; i < SR.items.length; i++) SR.seen[String(SR.items[i].id)] = true
   }
 
   function searchNote(text) {
@@ -1615,6 +1724,7 @@ function init() {
           if (sig !== SR.sig) return null
           SR.page = page
           SR.hasNext = media.length >= SEARCH_PAGE_SIZE
+          SR.fresh = true
           for (var i = 0; i < media.length; i++) {
             var m = media[i]
             if (!m || m.id === undefined || m.id === null || SR.seen[String(m.id)]) continue
@@ -1633,6 +1743,7 @@ function init() {
               score: m.meanScore || 0,
             })
           }
+          searchCacheSave(sig)
           return null
         },
         function (err) {
@@ -1658,8 +1769,12 @@ function init() {
       ["div", "display:flex;flex-direction:column;align-items:center;gap:0.5rem;padding:1.25rem 0"], // 2 footer
       ["p", "font-size:0.8rem;opacity:0.75;text-align:center", ""], // 3 note
       ["button", ENABLED_CSS, "Load more"], // 4 more
+      ["div", "margin:2rem auto"], // 5 spinner
     ]).then(function (els) {
       els[0].setAttribute("data-rw-search-results", "true")
+      els[5].setAttribute("class", "rw-spin")
+      els[2].append(els[5])
+      SR.spin = els[5]
       els[4].setAttribute("type", "button")
       els[4].addEventListener("click", function () {
         SR.error = ""
@@ -1684,21 +1799,27 @@ function init() {
     if (SR.rendering || !SR.grid) return Promise.resolve(null)
     SR.rendering = true
     var sig = SR.sig
+    var batch = []
     function next() {
       if (sig !== SR.sig || !SR.grid || SR.rendered >= SR.items.length) return Promise.resolve(null)
       var m = SR.items[SR.rendered++]
       var id = String(m.id)
-      if (state.hidden[id] || state.alIds[id] && state.searchMode === "exclude") return next()
+      if (state.hidden[id] || (state.alIds[id] && state.searchMode === "exclude")) return next()
       return createExtraEl(m, SEARCH_CARD_CLS).then(function (made) {
-        if (sig !== SR.sig || !SR.grid) return null
-        SR.grid.append(made.el)
-        SR.els[id] = made.el
-        wireExtra(m, made.uid, made.el)
+        batch.push({ m: m, made: made })
         return next()
       })
     }
+    // All cards are built first and added to the page together.
     return next().then(
       function () {
+        if (sig === SR.sig && SR.grid) {
+          for (var i = 0; i < batch.length; i++) {
+            SR.grid.append(batch[i].made.el)
+            SR.els[String(batch[i].m.id)] = batch[i].made.el
+            wireExtra(batch[i].m, batch[i].made.uid, batch[i].made.el)
+          }
+        }
         SR.rendering = false
       },
       function (err) {
@@ -1756,6 +1877,7 @@ function init() {
           searchResetResults()
           SR.sig = sig
           SR.params = p
+          searchCacheLoad(sig)
         }
         return ensureStyle()
           .then(function () {
@@ -1784,11 +1906,14 @@ function init() {
                 SR.moreBtn.setCssText(ENABLED_CSS)
               } else if (SR.loading) {
                 searchNote("Loading...")
+              } else if (SR.rendering) {
+                searchNote("")
               } else if (shown === 0 && !SR.hasNext) {
                 searchNote(state.searchMode === "only" ? "Nothing on your lists matches these filters." : "Nothing new matches these filters.")
               } else {
                 searchNote("")
               }
+              SR.spin.setCssText(SR.loading || SR.rendering ? "margin:2rem auto;display:block" : "display:none")
               if (!SR.error) SR.moreBtn.setText("Load more")
               SR.moreBtn.setCssText(SR.hasNext && !SR.loading ? ENABLED_CSS : "display:none")
               return null
