@@ -1033,7 +1033,8 @@ function init() {
         pool.items = pool.items.concat(list)
         pool.nextPage++
         pool.failures = 0
-        if (media.length < POOL_PER_PAGE || pool.nextPage > (pool.onList ? 2 : MAX_POOL_PAGE)) pool.exhausted = true
+        // Only the real end of AniList's results stops the "+" card; it keeps offering more until the limit is reached.
+        if (media.length < POOL_PER_PAGE) pool.exhausted = true
         return null
       })
   }
@@ -1098,11 +1099,9 @@ function init() {
         },
         function (e) {
           pool.failures = (pool.failures || 0) + 1
-          if (pool.failures >= 3) pool.exhausted = true
-          else pool.retryAt = Date.now() + 15000 * pool.failures
-          setDiag(key, "AniList request failed (" + pool.failures + "/3): " + errText(e))
+          pool.retryAt = Date.now() + 15000 * pool.failures
+          setDiag(key, "AniList request failed (click + to retry): " + errText(e))
           console.error("exclude-anime-on-list: could not load more anime:", e)
-          if (!pool.exhausted) ctx.setTimeout(function () { scheduleProcess(0) }, 15000 * pool.failures + 100)
         }
       )
       .then(function () {
