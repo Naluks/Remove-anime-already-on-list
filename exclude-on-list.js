@@ -71,6 +71,7 @@ function init() {
     searchMode: "all", // search page: "all" | "exclude" | "only"
     hidden: {}, // anime the user hid with the eye button: { id: title }
     pools: {}, // extra anime already fetched, by row key
+    lastLog: {},
     opened: {}, // rows where the user clicked the + card
     wantMore: {}, // rows with a pending + click
     template: null, // layout copied from a native card
@@ -1410,6 +1411,17 @@ function init() {
         else if (!state.opened[key] || (desired.length < needed && !pool.exhausted)) moreState = "idle"
       }
 
+      var summary =
+        "needed=" + needed + " cards-in-row=" + cards.length + " opened=" + !!state.opened[key] +
+        " filters=" + !!opts + " template=" + !!state.template +
+        " loaded=" + (pool ? pool.items.length : "-") + " available=" + desired.length +
+        " loading=" + !!(pool && pool.loading) + " exhausted=" + !!(pool && pool.exhausted) +
+        " failures=" + ((pool && pool.failures) || 0)
+      if (state.lastLog[key] !== summary) {
+        state.lastLog[key] = summary
+        console.log("exclude-anime-on-list [" + key + "] " + summary)
+      }
+
       // When nothing can be shown, say why in the row itself.
       var diagText = ""
       if (needed > 0) {
@@ -1417,6 +1429,7 @@ function init() {
         else if (!state.template) diagText = "Replacements: waiting for an anime card to copy"
         else if (pool && pool.failures > 0 && !pool.loading) diagText = "Replacements: " + (state.diag[key] || "AniList request failed")
         else if (state.opened[key] && pool && pool.exhausted && desired.length < needed) diagText = "No more anime match this carousel."
+        else if (!moreState && desired.length === 0) diagText = "Replacements: " + summary
       }
 
       var want = {}
