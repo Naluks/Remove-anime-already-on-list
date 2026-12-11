@@ -938,6 +938,7 @@ function init() {
       .then(
         function (media) {
           pool0.source = "AniList, anime not on your lists"
+          pool0.onList = true
           return media
         },
         function (errA) {
@@ -986,40 +987,78 @@ function init() {
         pool.items = pool.items.concat(list)
         pool.nextPage++
         pool.failures = 0
-        if (media.length < POOL_PER_PAGE || pool.nextPage > MAX_POOL_PAGE) pool.exhausted = true
+        if (media.length < POOL_PER_PAGE || pool.nextPage > (pool.onList ? 3 : MAX_POOL_PAGE)) pool.exhausted = true
         return null
       })
   }
 
   // Loads one more page in the background (spaced out to stay friendly to AniList).
+  // ---- one AniList request at a time, spaced out (avoids Seanime's "rate limit" toasts) ----------
+  var ANI_SPACING_MS = 2500
+  var ANI_PRIORITY_SPACING_MS = 700
+  var aniQueue = []
+  var aniBusy = false
+  var aniLastAt = 0
+
+  function enqueueAni(fn, priority) {
+    return new Promise(function (resolve, reject) {
+      var job = { fn: fn, resolve: resolve, reject: reject, priority: !!priority }
+      if (priority) aniQueue.unshift(job)
+      else aniQueue.push(job)
+      pumpAni()
+    })
+  }
+
+  function pumpAni() {
+    if (aniBusy || aniQueue.length === 0) return
+    aniBusy = true
+    var job = aniQueue[0]
+    var gap = job.priority ? ANI_PRIORITY_SPACING_MS : ANI_SPACING_MS
+    var wait = Math.max(0, gap - (Date.now() - aniLastAt))
+    ctx.setTimeout(function () {
+      aniQueue.shift()
+      aniLastAt = Date.now()
+      var p
+      try {
+        p = job.fn()
+      } catch (e) {
+        p = Promise.reject(e)
+      }
+      Promise.resolve(p)
+        .then(job.resolve, job.reject)
+        .then(function () {
+          aniLastAt = Date.now()
+          aniBusy = false
+          pumpAni()
+        })
+    }, wait)
+  }
+
   function requestMorePool(key) {
     var pool = poolFor(key)
     if (pool.loading || pool.exhausted || !state.rowOpts[key]) return
     if (pool.retryAt && Date.now() < pool.retryAt) return
     pool.loading = true
-    ctx.setTimeout(
-      function () {
-        fetchPoolPage(key)
-          .then(
-            function () {
-              setDiag(key, "loaded " + pool.items.length + " candidates from " + (pool.source || "AniList") + " (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
-            },
-            function (e) {
-              pool.failures = (pool.failures || 0) + 1
-              if (pool.failures >= 4) pool.exhausted = true
-              else pool.retryAt = Date.now() + 8000 * pool.failures
-              setDiag(key, "AniList request failed (" + pool.failures + "/4): " + errText(e))
-              console.error("exclude-anime-on-list: could not load more anime:", e)
-              if (!pool.exhausted) ctx.setTimeout(function () { scheduleProcess(0) }, 8000 * pool.failures + 100)
-            }
-          )
-          .then(function () {
-            pool.loading = false
-            scheduleProcess(0)
-          })
-      },
-      pool.nextPage === 1 ? 50 : 800
-    )
+    enqueueAni(function () {
+      return fetchPoolPage(key)
+    })
+      .then(
+        function () {
+          setDiag(key, "loaded " + pool.items.length + " candidates from " + (pool.source || "AniList") + " (page " + (pool.nextPage - 1) + "), " + describeOpts(state.rowOpts[key] || {}))
+        },
+        function (e) {
+          pool.failures = (pool.failures || 0) + 1
+          if (pool.failures >= 3) pool.exhausted = true
+          else pool.retryAt = Date.now() + 15000 * pool.failures
+          setDiag(key, "AniList request failed (" + pool.failures + "/3): " + errText(e))
+          console.error("exclude-anime-on-list: could not load more anime:", e)
+          if (!pool.exhausted) ctx.setTimeout(function () { scheduleProcess(0) }, 15000 * pool.failures + 100)
+        }
+      )
+      .then(function () {
+        pool.loading = false
+        scheduleProcess(0)
+      })
   }
 
   function availableFromPool(key, nativeIds) {
@@ -1065,6 +1104,7 @@ function init() {
 
   var XCSS =
     ".rw-xcard{position:relative}" +
+    "[data-search-page-list][data-rw-search-on]>:not([data-rw-search-results]){position:absolute!important;left:-9999px!important;top:0!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important}" +
     ".rw-cover{position:relative;aspect-ratio:6/8;border-radius:var(--radius,0.5rem);overflow:hidden;background:#161616}" +
     ".rw-cover img{width:100%;height:100%;object-fit:cover;transition:transform .3s;pointer-events:none;-webkit-user-drag:none}" +
     ".rw-xcard:hover .rw-cover img{transform:scale(1.08)}" +
@@ -1143,11 +1183,11 @@ function init() {
     )
   }
 
-  function createExtraEl(m) {
+  function createExtraEl(m, clsOverride) {
     return ensureStyle().then(function () {
       return ctx.dom.createElement("div").then(function (el) {
         var uid = ++cardUid
-        el.setAttribute("class", state.template.cls + " rw-xcard")
+        el.setAttribute("class", (clsOverride || state.template.cls) + " rw-xcard")
         el.setAttribute("data-media-entry-card-container", "")
         el.setAttribute("data-media-type", "anime")
         el.setAttribute("data-media-id", String(m.id))
@@ -1160,7 +1200,7 @@ function init() {
   }
 
   // Click handlers can only be attached once the card is in the page.
-  function wireExtra(m, uid) {
+  function wireExtra(m, uid, el) {
     // A moment later, so the card is certainly in the page.
     ctx.setTimeout(function () {
       try {
@@ -1179,6 +1219,9 @@ function init() {
           state.hidden[String(m.id)] = m.native || m.title || String(m.id)
           saveHidden()
           refreshControls()
+          try {
+            if (el) el.remove()
+          } catch (e) {}
           scheduleProcess(0)
         })
       } catch (err) {
@@ -1329,7 +1372,7 @@ function init() {
         return createExtraEl(m).then(function (made) {
           anchor.after(made.el)
           anchor = made.el
-          wireExtra(m, made.uid)
+          wireExtra(m, made.uid, made.el)
           return add(j + 1)
         })
       }
@@ -1350,7 +1393,6 @@ function init() {
   ]
   var searchControl = null
   var searchInjecting = false
-  var searchReset = false
 
   function searchBtnCss(active) {
     return (
@@ -1393,7 +1435,7 @@ function init() {
         btn.addEventListener("click", function () {
           state.searchMode = SEARCH_MODES[idx].value
           safeSet(SEARCH_MODE_KEY, state.searchMode)
-          searchReset = true
+          SR.sig = ""
           refreshSearchControl()
           scheduleProcess(0)
         })
@@ -1432,95 +1474,336 @@ function init() {
       )
   }
 
-  // Seanime's lazy grid wraps every card as  cell > content > card. The cell is the real grid item,
-  // so it is the one that must be hidden (and shown again), otherwise an empty gap stays behind.
-  function findSearchCell(card) {
-    return card.getParent().then(function (p1) {
-      if (!p1) return card
-      var a1 = p1.attributes || {}
-      if (a1["data-media-card-lazy-grid-item"] !== undefined) return p1
-      if (a1["data-media-card-lazy-grid-item-content"] !== undefined) {
-        return p1.getParent().then(function (p2) {
-          return p2 || p1
-        })
-      }
-      return card
-    })
-  }
+  // ---- search page: our own results (only anime NOT on / only ON your lists) ---------------------
+  // Seanime's search can't filter by list, and hiding its cards fights its grid. So in "Exclude" and
+  // "Only" mode the plugin asks AniList itself (onList true/false) with the page's filters and shows
+  // the result in its own grid; Seanime's grid is just kept out of sight.
 
-  // Not display:none. Seanime's grid measures its cells and re-renders when a measured height
-  // becomes 0, which crashed the page (React error #185). A tiny off-screen cell is out of the
-  // grid flow (so no gap is left) but keeps a real, non-zero size.
-  var SEARCH_OUT_OF_FLOW =
-    "position:absolute !important;left:-9999px !important;top:0 !important;width:1px !important;height:1px !important;" +
-    "overflow:hidden !important;opacity:0 !important;pointer-events:none !important;"
+  var TAG_NAMES = ["4-koma", "Achromatic", "Achronological Order", "Acrobatics", "Acting", "Adoption", "Advertisement", "Afterlife", "Age Gap", "Age Regression", "Agender", "Agriculture", "Ahegao", "Airsoft", "Alchemy", "Aliens", "Alternate Universe", "American Football", "Amnesia", "Amputation", "Anachronism", "Anal Sex", "Ancient China", "Angels", "Animals", "Anthology", "Anthropomorphism", "Anti-Hero", "Archery", "Armpits", "Aromantic", "Arranged Marriage", "Artificial Intelligence", "Asexual", "Ashikoki", "Asphyxiation", "Assassins", "Astronomy", "Athletics", "Augmented Reality", "Autobiographical", "Aviation", "Badminton", "Ballet", "Band", "Bar", "Baseball", "Basketball", "Battle Royale", "Biographical", "Bisexual", "Blackmail", "Board Game", "Boarding School", "Body Horror", "Body Image", "Body Swapping", "Bondage", "Boobjob", "Bowling", "Boxing", "Boys' Love", "Bullying", "Butler", "Calligraphy", "Camping", "Cannibalism", "Card Battle", "Cars", "Centaur", "Cervix Penetration", "CGI", "Cheating", "Cheerleading", "Chibi", "Chimera", "Chuunibyou", "Circus", "Class Struggle", "Classic Literature", "Classical Music", "Clone", "Coastal", "Cohabitation", "College", "Coming of Age", "Conspiracy", "Cosmic Horror", "Cosplay", "Cowboys", "Creature Taming", "Crime", "Criminal Organization", "Crossdressing", "Crossover", "Cult", "Cultivation", "Cumflation", "Cunnilingus", "Curses", "Cute Boys Doing Cute Things", "Cute Girls Doing Cute Things", "Cyberpunk", "Cyborg", "Cycling", "Dancing", "Death Game", "Deepthroat", "Defloration", "Delinquents", "Demons", "Denpa", "Desert", "Detective", "DILF", "Dinosaurs", "Disability", "Dissociative Identities", "Double Penetration", "Dragons", "Drawing", "Drugs", "Dullahan", "Dungeon", "Dystopian", "E-Sports", "Eco-Horror", "Economics", "Educational", "Elderly Protagonist", "Elf", "Ensemble Cast", "Environmental", "Episodic", "Ero Guro", "Erotic Piercings", "Espionage", "Estranged Family", "Exhibitionism", "Exorcism", "Facial", "Fairy", "Fairy Tale", "Fake Relationship", "Family Life", "Fashion", "Feet", "Fellatio", "Female Harem", "Female Protagonist", "Femboy", "Femdom", "Fencing", "Filmmaking", "Fingering", "Firefighters", "Fishing", "Fisting", "Fitness", "Flash", "Flat Chest", "Food", "Football", "Foreign", "Found Family", "Fugitive", "Full CGI", "Full Color", "Futanari", "Gambling", "Gangs", "Gender Bending", "Ghost", "Go", "Goblin", "Gods", "Golf", "Gore", "Group Sex", "Guns", "Gyaru", "Hair Pulling", "Handball", "Handjob", "Henshin", "Heterosexual", "Hikikomori", "Hip-hop Music", "Historical", "Homeless", "Horticulture", "Human Pet", "Hypersexuality", "Ice Skating", "Idol", "Incest", "Indigenous Cultures", "Inn", "Inseki", "Irrumatio", "Isekai", "Iyashikei", "Jazz Music", "Josei", "Judo", "Kabuki", "Kaiju", "Karuta", "Kemonomimi", "Kids", "Kingdom Management", "Konbini", "Kuudere", "Lacrosse", "Lactation", "Language Barrier", "Large Breasts", "LGBTQ+ Themes", "Long Strip", "Lost Civilization", "Love Triangle", "Mafia", "Magic", "Mahjong", "Maids", "Makeup", "Male Harem", "Male Pregnancy", "Male Protagonist", "Manzai", "Marriage", "Martial Arts", "Masochism", "Masturbation", "Matchmaking", "Mating Press", "Matriarchy", "Medicine", "Medieval", "Memory Manipulation", "Mermaid", "Meta", "Metal Music", "MILF", "Military", "Mixed Gender Harem", "Mixed Media", "Modeling", "Monster Boy", "Monster Girl", "Mopeds", "Motorcycles", "Mountaineering", "Musical Theater", "Mythology", "Nakadashi", "Natural Disaster", "Necromancy", "Nekomimi", "Netorare", "Netorase", "Netori", "Ninja", "No Dialogue", "Noir", "Non-fiction", "Nudity", "Nun", "Office", "Office Lady", "Oiran", "Ojou-sama", "Omegaverse", "Orphan", "Otaku Culture", "Outdoor Activities", "Oyakodon", "Pandemic", "Parenthood", "Parkour", "Parody", "Pet Play", "Philosophy", "Photography", "Pirates", "Poker", "Police", "Politics", "Polyamorous", "Post-Apocalyptic", "POV", "Pregnancy", "Primarily Adult Cast", "Primarily Animal Cast", "Primarily Child Cast", "Primarily Female Cast", "Primarily Male Cast", "Primarily Teen Cast", "Prison", "Prostitution", "Proxy Battle", "Psychosexual", "Public Sex", "Puppetry", "Rakugo", "Rape", "Real Robot", "Rehabilitation", "Reincarnation", "Religion", "Rescue", "Restaurant", "Revenge", "Reverse Isekai", "Rimjob", "Robots", "Rock Music", "Rotoscoping", "Royal Affairs", "Rugby", "Rural", "Sadism", "Samurai", "Satire", "Scat", "School", "School Club", "Scissoring", "Scuba Diving", "Seinen", "Sex Toys", "Shapeshifting", "Shimaidon", "Ships", "Shogi", "Shoujo", "Shounen", "Shrine Maiden", "Skateboarding", "Skeleton", "Slapstick", "Slavery", "Snowscape", "Software Development", "Space", "Space Opera", "Spearplay", "Squirting", "Steampunk", "Stop Motion", "Succubus", "Suicide", "Sumata", "Sumo", "Super Power", "Super Robot", "Superhero", "Surfing", "Surreal Comedy", "Survival", "Swapping ", "Sweat", "Swimming", "Swordplay", "Table Tennis", "Tanks", "Tanned Skin", "Teacher", "Teens' Love", "Tennis", "Tentacles", "Terrorism", "Threesome", "Time Loop", "Time Manipulation", "Time Skip", "Tokusatsu", "Tomboy", "Torture", "Tragedy", "Trains", "Transgender", "Travel", "Triads", "Tsundere", "Twins", "Unrequited Love", "Urban", "Urban Fantasy", "Vampire", "Vertical Video", "Veterinarian", "Video Games", "Vikings", "Villainess", "Virginity", "Virtual World", "Vocal Synth", "Volleyball", "Vore", "Voyeur", "VTuber", "War", "Watersports", "Werewolf", "Wilderness", "Witch", "Work", "Wrestling", "Writing", "Wuxia", "Yakuza", "Yandere", "Youkai", "Yuri", "Zombie", "Zoophilia"];
+  var TAG_SET = {}
+  for (var tg = 0; tg < TAG_NAMES.length; tg++) TAG_SET[TAG_NAMES[tg]] = true
+  var GENRE_SET = {}
+  ;["Action","Adventure","Comedy","Drama","Ecchi","Fantasy","Horror","Mahou Shoujo","Mecha","Music","Mystery","Psychological","Romance","Sci-Fi","Slice of Life","Sports","Supernatural","Thriller"].forEach(function (g) {
+    GENRE_SET[g] = true
+  })
+  var SORT_LABELS = { "Trending": "TRENDING_DESC", "Release date": "START_DATE_DESC", "Highest score": "SCORE_DESC", "Most popular": "POPULARITY_DESC", "Number of episodes": "EPISODES_DESC" }
+  var STATUS_LABELS = { "Finished": "FINISHED", "Releasing": "RELEASING", "Upcoming": "NOT_YET_RELEASED", "Hiatus": "HIATUS", "Cancelled": "CANCELLED" }
+  var FORMAT_LABELS = { "TV": "TV", "Movie": "MOVIE", "ONA": "ONA", "OVA": "OVA", "TV Short": "TV_SHORT", "Special": "SPECIAL" }
+  var SEASON_LABELS = { "Winter": "WINTER", "Spring": "SPRING", "Summer": "SUMMER", "Fall": "FALL" }
+  var SEARCH_PAGE_SIZE = 48
 
-  function setSearchHidden(card, hide) {
-    return findSearchCell(card).then(function (target) {
-      if (hide) {
-        card.setAttribute("data-rw-search-hidden", "true")
-        target.setAttribute("data-rw-search-cell", "true")
-        target.setCssText(SEARCH_OUT_OF_FLOW)
-      } else {
-        card.removeAttribute("data-rw-search-hidden")
-        target.removeAttribute("data-rw-search-cell")
-        target.removeAttribute("style")
-      }
-      return null
-    })
-  }
+  var SEARCH_QUERY =
+    "query($page:Int,$perPage:Int,$search:String,$sort:[MediaSort],$status:[MediaStatus],$genres:[String],$tags:[String],$score:Int,$season:MediaSeason,$seasonYear:Int,$format:MediaFormat,$isAdult:Boolean,$onList:Boolean){" +
+    "Page(page:$page,perPage:$perPage){media(type:ANIME,onList:$onList,search:$search,sort:$sort,status_in:$status,genre_in:$genres,tag_in:$tags,averageScore_greater:$score,season:$season,seasonYear:$seasonYear,format:$format,format_not:MUSIC,isAdult:$isAdult){" +
+    "id idMal title{userPreferred romaji english native} coverImage{extraLarge large} season seasonYear startDate{year} meanScore status}}}"
 
-  // A hidden cell unloads its card, so after a change of mode every cell is first shown again.
-  function resetSearchHidden() {
-    return ctx.dom.query("[data-rw-search-cell]").then(function (cells) {
-      for (var i = 0; i < cells.length; i++) {
-        cells[i].removeAttribute("data-rw-search-cell")
-        cells[i].removeAttribute("style")
+  var SEARCH_CARD_CLS = "h-full col-span-1 group/media-entry-card relative flex flex-col place-content-stretch focus-visible:outline-0 flex-none"
+  var SR = { sig: "", params: null, items: [], seen: {}, page: 0, hasNext: true, loading: false, error: "", wrap: null, grid: null, moreWrap: null, moreBtn: null, note: null, rendered: 0, els: {}, building: false, rendering: false }
+  var searchPollOn = false
+
+  function searchReadParams() {
+    return ctx.dom.queryOne("[data-advanced-search-options-container]", { withInnerHTML: true }).then(function (box) {
+      if (!box || !box.innerHTML) return null
+      var texts = []
+      box.innerHTML.replace(/>([^<>]+)</g, function (all, t) {
+        t = String(t).replace(/&amp;/g, "&").replace(/&#x27;|&#39;/g, "'").trim()
+        if (t) texts.push(t)
+        return all
+      })
+      var p = { sort: "SCORE_DESC", status: [], genres: [], tags: [], format: null, season: null, year: null, score: null, manga: false, title: "" }
+      for (var i = 0; i < texts.length; i++) {
+        var t = texts[i]
+        if (t === "Manga") p.manga = true
+        else if (SORT_LABELS[t]) p.sort = SORT_LABELS[t]
+        else if (STATUS_LABELS[t]) p.status.push(STATUS_LABELS[t])
+        else if (FORMAT_LABELS[t]) p.format = FORMAT_LABELS[t]
+        else if (SEASON_LABELS[t]) p.season = SEASON_LABELS[t]
+        else if (/^\d{4}$/.test(t)) p.year = Number(t)
+        else if (/^[1-9]$/.test(t)) p.score = Number(t) * 10
+        else if (GENRE_SET[t]) {
+          if (p.genres.indexOf(t) < 0) p.genres.push(t)
+        } else if (TAG_SET[t]) {
+          if (p.tags.indexOf(t) < 0) p.tags.push(t)
+        }
       }
-      return ctx.dom.query("[data-rw-search-hidden]").then(function (cards) {
-        for (var j = 0; j < cards.length; j++) cards[j].removeAttribute("data-rw-search-hidden")
-        return null
+      return box.query("input").then(function (inputs) {
+        for (var j = 0; j < inputs.length; j++) {
+          var ph = (inputs[j].attributes || {}).placeholder
+          if (ph === "Title") {
+            return inputs[j].getProperty("value").then(function (v) {
+              p.title = String(v || "").trim()
+              return p
+            })
+          }
+        }
+        return p
       })
     })
   }
 
-  function processSearchPage() {
-    var pre = Promise.resolve(null)
-    if (searchReset) {
-      searchReset = false
-      pre = resetSearchHidden()
+  function searchVariables(p, page) {
+    var status = p.status.slice()
+    if (p.sort === "START_DATE_DESC") {
+      status = status.filter(function (x) {
+        return x !== "NOT_YET_RELEASED"
+      })
+      if (status.length === 0) status = ["FINISHED", "RELEASING"]
     }
-    return pre.then(function () {
-      return ctx.dom.query(SEARCH_CARD_SELECTOR)
-    }).then(function (cards) {
-      if (!cards || cards.length === 0) return null
-      var changes = []
-      for (var i = 0; i < cards.length; i++) {
-        var card = cards[i]
-        var attrs = card.attributes || {}
-        if (attrs["data-media-type"] && attrs["data-media-type"] !== "anime") continue
-        var hidden = attrs["data-rw-search-hidden"] === "true"
-        var wantHidden = false
-        if (state.searchMode !== "all") {
-          var id = attrs["data-media-id"]
-          var mal = attrs["data-media-mal-id"]
-          var listed =
-            !!(id && state.alIds[String(id)]) ||
-            !!(mal && state.malIds[String(mal)]) ||
-            !!(id && state.pending[String(id)] && Date.now() - state.pending[String(id)] < PENDING_TTL_MS) ||
-            onNativeList(attrs)
-          wantHidden = state.searchMode === "exclude" ? listed : !listed
+    var v = { page: page, perPage: SEARCH_PAGE_SIZE, sort: p.title ? ["SEARCH_MATCH", p.sort] : [p.sort], isAdult: false, onList: state.searchMode === "only" }
+    if (p.title) v.search = p.title
+    if (status.length) v.status = status
+    if (p.genres.length) v.genres = p.genres
+    if (p.tags.length) v.tags = p.tags
+    if (p.score) v.score = p.score
+    if (p.season) v.season = p.season
+    if (p.year) v.seasonYear = p.year
+    if (p.format) v.format = p.format
+    return v
+  }
+
+  function searchFetchPage(p, page) {
+    var token = ""
+    try {
+      token = String($database.anilist.getToken() || "")
+    } catch (e) {}
+    if (!token) return Promise.reject(new Error("approve the AniList token permission for this plugin"))
+    var res = $anilist.customQuery({ query: SEARCH_QUERY, variables: searchVariables(p, page) }, token)
+    if (res && res.errors && res.errors.length) throw new Error(String(res.errors[0].message))
+    var data = res && res.data ? res.data : res
+    if (!data || !data.Page) throw new Error("unexpected AniList response")
+    return Promise.resolve(data.Page.media || [])
+  }
+
+  function searchResetResults() {
+    if (SR.wrap) {
+      try {
+        SR.wrap.remove()
+      } catch (e) {}
+    }
+    SR.wrap = SR.grid = SR.moreWrap = SR.moreBtn = SR.note = null
+    SR.items = []
+    SR.seen = {}
+    SR.page = 0
+    SR.hasNext = true
+    SR.loading = false
+    SR.error = ""
+    SR.rendered = 0
+    SR.els = {}
+  }
+
+  function searchNote(text) {
+    if (SR.note) {
+      try {
+        SR.note.setText(text)
+      } catch (e) {}
+    }
+  }
+
+  function searchLoadMore() {
+    if (SR.loading || !SR.hasNext || !SR.params) return
+    SR.loading = true
+    SR.error = ""
+    searchNote("Loading...")
+    var sig = SR.sig
+    var params = SR.params
+    var page = SR.page + 1
+    enqueueAni(function () {
+      return searchFetchPage(params, page)
+    }, true)
+      .then(
+        function (media) {
+          if (sig !== SR.sig) return null
+          SR.page = page
+          SR.hasNext = media.length >= SEARCH_PAGE_SIZE
+          for (var i = 0; i < media.length; i++) {
+            var m = media[i]
+            if (!m || m.id === undefined || m.id === null || SR.seen[String(m.id)]) continue
+            SR.seen[String(m.id)] = true
+            var t = m.title || {}
+            SR.items.push({
+              id: m.id,
+              idMal: m.idMal || 0,
+              title: t.userPreferred || t.romaji || t.english || "",
+              native: t.native || "",
+              english: t.english || "",
+              romaji: t.romaji || "",
+              cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || "",
+              season: m.season || "",
+              year: m.seasonYear || (m.startDate && m.startDate.year) || "",
+              score: m.meanScore || 0,
+            })
+          }
+          return null
+        },
+        function (err) {
+          if (sig === SR.sig) {
+            SR.error = errText(err)
+            console.error("exclude-anime-on-list: search failed:", err)
+          }
+          return null
         }
-        if (wantHidden !== hidden) changes.push({ card: card, hide: wantHidden })
-      }
-      function next(j) {
-        if (j >= changes.length) return Promise.resolve(null)
-        return setSearchHidden(changes[j].card, changes[j].hide).then(function () {
-          return next(j + 1)
-        })
-      }
-      return next(0)
+      )
+      .then(function () {
+        SR.loading = false
+        scheduleProcess(0)
+      })
+  }
+
+  function searchBuildWrap(list) {
+    if (SR.wrap || SR.building) return Promise.resolve(null)
+    SR.building = true
+    return createAll([
+      ["div", "width:100%"], // 0 wrap
+      ["div", "display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:1rem"], // 1 grid
+      ["div", "display:flex;flex-direction:column;align-items:center;gap:0.5rem;padding:1.25rem 0"], // 2 footer
+      ["p", "font-size:0.8rem;opacity:0.75;text-align:center", ""], // 3 note
+      ["button", ENABLED_CSS, "Load more"], // 4 more
+    ]).then(function (els) {
+      els[0].setAttribute("data-rw-search-results", "true")
+      els[4].setAttribute("type", "button")
+      els[4].addEventListener("click", function () {
+        SR.error = ""
+        searchLoadMore()
+      })
+      els[2].append(els[3])
+      els[2].append(els[4])
+      els[0].append(els[1])
+      els[0].append(els[2])
+      list.append(els[0])
+      SR.wrap = els[0]
+      SR.grid = els[1]
+      SR.moreWrap = els[2]
+      SR.note = els[3]
+      SR.moreBtn = els[4]
+      SR.building = false
+      return null
     })
+  }
+
+  function searchRender() {
+    if (SR.rendering || !SR.grid) return Promise.resolve(null)
+    SR.rendering = true
+    var sig = SR.sig
+    function next() {
+      if (sig !== SR.sig || !SR.grid || SR.rendered >= SR.items.length) return Promise.resolve(null)
+      var m = SR.items[SR.rendered++]
+      var id = String(m.id)
+      if (state.hidden[id] || state.alIds[id] && state.searchMode === "exclude") return next()
+      return createExtraEl(m, SEARCH_CARD_CLS).then(function (made) {
+        if (sig !== SR.sig || !SR.grid) return null
+        SR.grid.append(made.el)
+        SR.els[id] = made.el
+        wireExtra(m, made.uid, made.el)
+        return next()
+      })
+    }
+    return next().then(
+      function () {
+        SR.rendering = false
+      },
+      function (err) {
+        SR.rendering = false
+        console.error("exclude-anime-on-list: could not draw the results:", err)
+      }
+    )
+  }
+
+  function searchPoll() {
+    if (searchPollOn) return
+    searchPollOn = true
+    ctx.setTimeout(function () {
+      searchPollOn = false
+      if (state.searchMode !== "all") processSearchPage()
+    }, 1500)
+  }
+
+  function searchTurnOff() {
+    if (!SR.sig && !SR.wrap) return Promise.resolve(null)
+    searchResetResults()
+    SR.sig = ""
+    SR.params = null
+    return ctx.dom.queryOne("[data-search-page-list]").then(function (list) {
+      if (list) list.removeAttribute("data-rw-search-on")
+      return null
+    })
+  }
+
+  var searchRunning = false
+
+  function processSearchPage() {
+    if (searchRunning) return Promise.resolve(null)
+    searchRunning = true
+    function done() {
+      searchRunning = false
+      return null
+    }
+    return processSearchPageInner().then(done, done)
+  }
+
+  function processSearchPageInner() {
+    if (state.searchMode === "all") return searchTurnOff()
+    return ctx.dom.queryOne("[data-search-page-list]").then(function (list) {
+      if (!list) {
+        SR.sig = ""
+        SR.wrap = null
+        return null
+      }
+      return searchReadParams().then(function (p) {
+        if (!p) return null
+        if (p.manga) return searchTurnOff()
+        var sig = state.searchMode + "|" + JSON.stringify(p)
+        if (sig !== SR.sig) {
+          searchResetResults()
+          SR.sig = sig
+          SR.params = p
+        }
+        return ensureStyle()
+          .then(function () {
+            return searchBuildWrap(list)
+          })
+          .then(function () {
+            if (!SR.wrap) return null
+            list.setAttribute("data-rw-search-on", "true")
+            // Anime that just landed on a list leave the "Exclude" view at once.
+            if (state.searchMode === "exclude") {
+              for (var id in SR.els) {
+                if (state.alIds[id] || state.hidden[id] || (state.pending[id] && Date.now() - state.pending[id] < PENDING_TTL_MS)) {
+                  try {
+                    SR.els[id].remove()
+                  } catch (e) {}
+                  delete SR.els[id]
+                }
+              }
+            }
+            if (SR.page === 0 && !SR.loading && !SR.error) searchLoadMore()
+            return searchRender().then(function () {
+              var shown = Object.keys(SR.els).length
+              if (SR.error) {
+                searchNote("Could not load: " + SR.error)
+                SR.moreBtn.setText("Retry")
+                SR.moreBtn.setCssText(ENABLED_CSS)
+              } else if (SR.loading) {
+                searchNote("Loading...")
+              } else if (shown === 0 && !SR.hasNext) {
+                searchNote(state.searchMode === "only" ? "Nothing on your lists matches these filters." : "Nothing new matches these filters.")
+              } else {
+                searchNote("")
+              }
+              if (!SR.error) SR.moreBtn.setText("Load more")
+              SR.moreBtn.setCssText(SR.hasNext && !SR.loading ? ENABLED_CSS : "display:none")
+              return null
+            })
+          })
+      })
+    }).then(
+      function () {
+        if (SR.sig) searchPoll()
+      },
+      function (err) {
+        console.error("exclude-anime-on-list: search page error:", err)
+        if (SR.sig) searchPoll()
+      }
+    )
   }
 
   // ---- home carousels ------------------------------------------------------
