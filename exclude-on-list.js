@@ -1164,21 +1164,12 @@ function init() {
     ".rw-cover{position:relative;aspect-ratio:6/8;border-radius:var(--radius,0.5rem);overflow:hidden;background:#161616}" +
     ".rw-cover img{width:100%;height:100%;object-fit:cover;transition:transform .3s;pointer-events:none;-webkit-user-drag:none}" +
     ".rw-xcard:hover .rw-cover img{transform:scale(1.08)}" +
-    ".rw-over{position:absolute;inset:0;opacity:0;transition:opacity .15s;pointer-events:none;" +
-    "background:linear-gradient(to top,rgba(0,0,0,.95),rgba(0,0,0,.55) 60%,rgba(0,0,0,.7));" +
-    "display:flex;flex-direction:column;justify-content:flex-end;padding:.6rem;gap:.25rem}" +
-    ".rw-xcard:hover .rw-over{opacity:1!important}" +
-    ".rw-jp{font-size:1.2rem;font-weight:800;line-height:1.2;color:#fff;overflow:hidden;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}" +
-    ".rw-en{font-size:.78rem;line-height:1.25;color:rgba(255,255,255,.75);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}" +
-    ".rw-meta{font-size:.75rem;color:rgba(255,255,255,.6)}" +
-    ".rw-foot{display:flex;align-items:center;gap:.5rem;margin-top:.35rem}" +
-    ".rw-btn{pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;width:2rem;height:2rem;border-radius:.5rem;background:rgba(255,255,255,.16);color:#fff;cursor:pointer}" +
-    ".rw-btn:hover{background:rgba(255,255,255,.3)}" +
-    ".rw-btn.rw-danger:hover{background:rgba(239,68,68,.6)}" +
-    ".rw-mean{margin:0 auto;font-size:.8rem;font-weight:600;padding:.15rem .5rem;border-radius:9999px;background:rgba(0,0,0,.45);color:#6ee7b7}"
+    ".rw-hbw{position:absolute;top:0;left:0;width:100%;aspect-ratio:6/8;z-index:20;pointer-events:none;opacity:0;transition:opacity .15s}" +
+    "[data-media-entry-card-container]:hover>.rw-hbw{opacity:1}" +
+    ".rw-hb{position:absolute;right:.5rem;bottom:2.9rem;width:2rem;height:2rem;border-radius:.5rem;background:rgba(255,255,255,.16);color:#fff;" +
+    "display:flex;align-items:center;justify-content:center;cursor:pointer;pointer-events:auto}" +
+    ".rw-hb:hover{background:rgba(239,68,68,.65)}"
 
-  var ICON_ADD =
-    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>'
   var ICON_HIDE =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.4M6.5 7.6A14 14 0 0 0 2.5 12C3.5 14 7 18 12 18a9.7 9.7 0 0 0 4-.9"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/></svg>'
 
@@ -1214,26 +1205,15 @@ function init() {
       )
   }
 
+  // The hover card itself is drawn by the "Hover Redesign" plugin; this is only the poster.
   function buildExtraHtml(m, uid) {
-    var jp = m.native || m.title
-    var en = m.english && m.english !== jp ? m.english : m.romaji && m.romaji !== jp ? m.romaji : ""
-    if (!en && m.title && m.title !== jp) en = m.title
     var season = (capitalize(m.season) + " " + (m.year || "")).trim()
     var img = m.cover ? '<img src="' + esc(m.cover) + '" alt="' + esc(m.title) + '" loading="lazy">' : ""
-    var mean = m.score ? '<div class="rw-mean">&#9829; ' + m.score / 10 + "</div>" : '<div style="flex:1"></div>'
     return (
       '<div class="rw-cover">' +
       img +
       '<div id="rw-open-' + uid + '" style="position:absolute;inset:0;z-index:1;cursor:pointer"></div>' +
-      '<div class="rw-over" style="z-index:3;opacity:0">' +
-      '<div class="rw-jp">' + esc(jp) + "</div>" +
-      (en ? '<div class="rw-en">' + esc(en) + "</div>" : "") +
-      (season ? '<div class="rw-meta">' + esc(season) + "</div>" : "") +
-      '<div class="rw-foot">' +
-      '<div id="rw-add-' + uid + '" class="rw-btn" title="Add to my AniList (Planning)">' + ICON_ADD + "</div>" +
-      mean +
-      '<div id="rw-hide-' + uid + '" class="rw-btn rw-danger" title="Hide this anime (you can unhide it in the carousel settings)">' + ICON_HIDE + "</div>" +
-      "</div></div></div>" +
+      "</div>" +
       '<p class="text-pretty font-medium text-sm lg:text-[1rem] line-clamp-2" style="padding-top:0.5rem">' + esc(m.title) + "</p>" +
       '<p class="text-sm text-[--muted]">' + esc(season) + "</p>"
     )
@@ -1263,99 +1243,61 @@ function init() {
         ctx.dom.asElement("rw-open-" + uid).addEventListener("click", function () {
           ctx.screen.navigateTo("/entry", { id: String(m.id) })
         })
-        ctx.dom.asElement("rw-add-" + uid).addEventListener("click", function () {
-          try {
-            addToAniList(m)
-          } catch (err) {
-            ctx.toast.error("Could not open the AniList window: " + errText(err))
-            console.error("exclude-anime-on-list: add window failed:", err)
-          }
-        })
-        ctx.dom.asElement("rw-hide-" + uid).addEventListener("click", function () {
-          state.hidden[String(m.id)] = m.native || m.title || String(m.id)
-          saveHidden()
-          refreshControls()
-          try {
-            if (el) el.remove()
-          } catch (e) {}
-          scheduleProcess(0)
-        })
       } catch (err) {
-        console.error("exclude-anime-on-list: could not wire the card buttons:", err)
+        console.error("exclude-anime-on-list: could not wire the card:", err)
       }
     }, 60)
   }
 
-  // ---- "add to AniList" window ------------------------------------------------
+  // ---- hide button (carousel cards only) -----------------------------------------
 
-  var STATUS_OPTIONS = [
-    { label: "Planning", value: "PLANNING" },
-    { label: "Watching", value: "CURRENT" },
-    { label: "Completed", value: "COMPLETED" },
-    { label: "Repeating", value: "REPEATING" },
-    { label: "Paused", value: "PAUSED" },
-    { label: "Dropped", value: "DROPPED" },
-  ]
-  var addTarget = ctx.state(null)
-  var statusRef = ctx.fieldRef("PLANNING")
-  var scoreRef = ctx.fieldRef("")
-  var progressRef = ctx.fieldRef("0")
-  var addModal = ctx.newModal({ title: "Exclude Anime on List" })
+  var hbDone = {}
+  var lastBridgeSeq = ""
 
-  addModal.render(function () {
-    var target = addTarget.get()
-    return addModal.stack([
-      addModal.text("Add to AniList"),
-      addModal.text(String(target && target.title ? target.title : "Anime")),
-      addModal.select("Status", { fieldRef: statusRef, options: STATUS_OPTIONS }),
-      addModal.flex(
-        [
-          addModal.input("Score (0-10)", { fieldRef: scoreRef }),
-          addModal.input("Progress", { fieldRef: progressRef }),
-        ],
-        { gap: 2 }
-      ),
-      addModal.button("Save", { onClick: "exclude-add-save", intent: "primary" }),
-    ])
-  })
-
-  ctx.registerEventHandler("exclude-add-save", function () {
-    var m = addTarget.get()
-    if (!m) return
-    var progress = Math.max(0, parseInt(progressRef.current, 10) || 0)
-    var score = Math.max(0, Math.min(10, Number(String(scoreRef.current).replace(",", ".")) || 0))
-    try {
-      $anilist.updateEntry(
-        m.id,
-        statusRef.current || "PLANNING",
-        Math.round(score * 10),
-        progress,
-        undefined,
-        undefined
+  function addHideButton(card) {
+    var attrs = card.attributes || {}
+    var id = attrs["data-media-id"]
+    if (!id || attrs["data-rw-hb"] || (card.id && hbDone[card.id])) return Promise.resolve(null)
+    if (card.id) hbDone[card.id] = true
+    var uid = ++cardUid
+    return ctx.dom.createElement("div").then(function (wrap) {
+      wrap.setAttribute("class", "rw-hbw")
+      wrap.setAttribute("data-rw-hbw", "")
+      wrap.setInnerHTML(
+        '<div id="rw-hb-' + uid + '" class="rw-hb" title="Hide this anime (you can unhide it in the carousel settings)">' + ICON_HIDE + "</div>"
       )
-    } catch (err) {
-      ctx.toast.error("Could not update AniList: " + errText(err))
-      console.error("exclude-anime-on-list: could not add the anime to AniList:", err)
-      return
-    }
-    var id = String(m.id)
-    state.pending[id] = Date.now()
-    state.alIds[id] = true
-    safeSet(AL_IDS_KEY, state.alIds)
-    var addedIds = safeGet(ADDED_KEY) || {}
-    addedIds[id] = Date.now()
-    safeSet(ADDED_KEY, addedIds)
-    ctx.toast.success("AniList updated")
-    addModal.close()
-    scheduleProcess(0)
-  })
+      card.append(wrap)
+      card.setAttribute("data-rw-hb", "1")
+      ctx.setTimeout(function () {
+        try {
+          ctx.dom.asElement("rw-hb-" + uid).addEventListener("click", function () {
+            hideAnime(String(id), card)
+          })
+        } catch (err) {
+          console.error("exclude-anime-on-list: could not wire the hide button:", err)
+        }
+      }, 60)
+    })
+  }
 
-  function addToAniList(m) {
-    addTarget.set({ id: m.id, title: m.native || m.title })
-    statusRef.setValue("PLANNING")
-    scoreRef.setValue("")
-    progressRef.setValue("0")
-    addModal.open()
+  function hideAnime(id, card) {
+    return ctx.dom
+      .query('[data-media-entry-card-container][data-media-id="' + id + '"] img')
+      .then(function (imgs) {
+        var alt = imgs && imgs[0] && imgs[0].attributes ? imgs[0].attributes["alt"] : ""
+        return alt || id
+      })
+      .then(function (title) {
+        state.hidden[id] = title
+        saveHidden()
+        refreshControls()
+        try {
+          var a = card.attributes || {}
+          if (a["data-rw-extra"]) card.remove()
+          else hideCard(card)
+        } catch (e) {}
+        scheduleProcess(0)
+      })
   }
 
   // Makes the extra cards in the DOM match what the carousel needs right now.
@@ -2125,7 +2067,21 @@ function init() {
             })
           }
 
+          function hideButtons(i) {
+            if (!settings.exclude || i >= cards.length) return Promise.resolve(null)
+            return addHideButton(cards[i]).then(
+              function () {
+                return hideButtons(i + 1)
+              },
+              function () {
+                return hideButtons(i + 1)
+              }
+            )
+          }
+
           return step(0).then(function () {
+            return hideButtons(0)
+          }).then(function () {
             var target = settings.limit > 0 ? settings.limit : settings.exclude ? Math.max(natives.length, DEFAULT_ROW_SIZE) : natives.length
             var needed = Math.max(0, target - shown)
             return reconcileExtras(poolKey, cards, extras, needed, nativeIds)
@@ -2234,6 +2190,34 @@ function init() {
     } catch (e) {
       console.error("Could not observe the search page:", e)
     }
+
+    try {
+      // The "Hover Redesign" plugin saves entries itself; its bridge element shows what it is
+      // doing, so an anime added or edited there leaves the carousel at once.
+      var bridgeObs = ctx.dom.observe("[data-hr-bridge]", function (els) {
+        var el = els && els[0]
+        var at = el && el.attributes ? el.attributes : null
+        if (!at) return
+        var seq = at["data-seq"]
+        var act = at["data-act"]
+        var mid = at["data-mid"]
+        if (!seq || seq === lastBridgeSeq) return
+        lastBridgeSeq = seq
+        if (!mid || (act !== "save" && act !== "instant")) return
+        var id = String(mid)
+        state.pending[id] = Date.now()
+        state.alIds[id] = true
+        safeSet(AL_IDS_KEY, state.alIds)
+        var addedIds = safeGet(ADDED_KEY) || {}
+        addedIds[id] = Date.now()
+        safeSet(ADDED_KEY, addedIds)
+        scheduleProcess(0)
+        ctx.setTimeout(function () {
+          scheduleProcess(0)
+        }, 2500)
+      })
+      stopObservers.push(bridgeObs[0])
+    } catch (e) {}
 
     try {
       var dividerObs = ctx.dom.observe(HOME_DIVIDER_SELECTOR, function () {
