@@ -71,6 +71,8 @@ function init() {
     searchMode: "all", // search page: "all" | "exclude" | "only"
     hidden: {}, // anime the user hid with the eye button: { id: title }
     pools: {}, // extra anime already fetched, by row key
+    opened: {}, // rows where the user clicked the + card
+    wantMore: {}, // rows with a pending + click
     template: null, // layout copied from a native card
     pending: {}, // anime just added from the UI, hidden before AniList confirms: { id: timestamp }
     rows: {}, // per carousel (keyed by its name): { exclude: boolean, limit: number }
@@ -1078,14 +1080,17 @@ function init() {
     }, wait)
   }
 
-  function requestMorePool(key) {
+  function requestMorePool(key, force) {
     var pool = poolFor(key)
     if (pool.loading || pool.exhausted || !state.rowOpts[key]) return
-    if (pool.retryAt && Date.now() < pool.retryAt) return
+    if (force) {
+      pool.retryAt = 0
+      pool.failures = 0
+    } else if (pool.retryAt && Date.now() < pool.retryAt) return
     pool.loading = true
     enqueueAni(function () {
       return fetchPoolPage(key)
-    })
+    }, !!force)
       .then(
         function () {
           savePool(key)
@@ -1150,6 +1155,9 @@ function init() {
   var XCSS =
     ".rw-xcard{position:relative}" +
     ".rw-skel{display:flex;align-items:center;justify-content:center}" +
+    ".rw-more{border:2px dashed rgba(255,255,255,.18);background:rgba(255,255,255,.03);transition:background .15s,border-color .15s}" +
+    ".rw-xcard:hover .rw-more{background:rgba(255,255,255,.08);border-color:rgba(255,255,255,.35)}" +
+    ".rw-plus{font-size:3.2rem;font-weight:300;line-height:1;color:rgba(255,255,255,.55)}" +
     ".rw-spin{width:28px;height:28px;border:3px solid rgba(255,255,255,.15);border-top-color:#8b7cf6;border-radius:50%;animation:rw-rot .8s linear infinite}" +
     "@keyframes rw-rot{to{transform:rotate(360deg)}}" +
     "[data-search-page-list][data-rw-search-on]>:not([data-rw-search-results]){position:absolute!important;left:-9999px!important;top:0!important;width:1px!important;height:1px!important;overflow:hidden!important;opacity:0!important;pointer-events:none!important}" +
@@ -1351,6 +1359,7 @@ function init() {
   }
 
   // Makes the extra cards in the DOM match what the carousel needs right now.
+  // Nothing is requested until the user clicks the "+" card at the end of the row.
   function reconcileExtras(key, cards, extras, needed, nativeIds) {
     var opts = state.rowOpts[key]
     var desired = []
@@ -1374,15 +1383,18 @@ function init() {
             return null
           }
           var avail = availableFromPool(key, nativeIds)
-          desired = avail.slice(0, needed)
-          if (avail.length < needed + EXTRA_BUFFER) requestMorePool(key)
           var pool = poolFor(key)
-          if (desired.length >= needed) {
+          if (state.opened[key]) desired = avail.slice(0, needed)
+          if (state.wantMore[key]) {
+            state.wantMore[key] = false
+            if (avail.length < needed) requestMorePool(key, true)
+          }
+          if (!state.opened[key]) {
+            setDiag(key, "click the + card at the end of the row to load more anime (" + describeOpts(opts) + ")")
+          } else if (desired.length >= needed) {
             setDiag(key, "showing " + desired.length + " extra anime (" + describeOpts(opts) + ")")
           } else if (pool.exhausted) {
             setDiag(key, "no more matching anime: " + pool.items.length + " candidates from " + (pool.source || "AniList") + ", showing " + desired.length + " extra (" + describeOpts(opts) + ")")
-          } else if (!pool.loading && pool.items.length === 0) {
-            setDiag(key, "loading extra anime from AniList...")
           }
           return null
         })
@@ -1393,27 +1405,23 @@ function init() {
 
     return prep.then(function () {
       var pool = opts ? poolFor(key) : null
-      var showLoading = !!(
-        opts &&
-        state.template &&
-        needed > 0 &&
-        pool &&
-        !pool.exhausted &&
-        desired.length < needed &&
-        (pool.loading || (pool.items.length === 0 && !(pool.failures > 0)))
-      )
+      var moreState = ""
+      if (opts && state.template && needed > 0 && pool) {
+        if (pool.loading) moreState = "loading"
+        else if (!state.opened[key] || (desired.length < needed && !pool.exhausted)) moreState = "idle"
+      }
 
       var want = {}
       for (var i = 0; i < desired.length; i++) want[String(desired[i].id)] = true
 
       var have = {}
       var anchor = null
-      var hasLoading = false
+      var hasMore = false
       for (var c = 0; c < cards.length; c++) {
         var attrs = cards[c].attributes || {}
         var extraId = attrs["data-rw-extra"]
-        if (extraId === "__loading") {
-          if (showLoading && !hasLoading) hasLoading = true
+        if (extraId === "__more") {
+          if (moreState && !hasMore && attrs["data-rw-more-state"] === moreState) hasMore = true
           else cards[c].remove()
           continue
         }
@@ -1440,33 +1448,45 @@ function init() {
         })
       }
 
-      return build(0)
-        .then(function () {
+      return build(0).then(function () {
+        // The "+" card must stay last, so it is rebuilt after the new cards.
+        var moreCard = Promise.resolve(null)
+        if (moreState && !hasMore) moreCard = createMoreCard(key, moreState)
+        return moreCard.then(function (more) {
           for (var k = 0; k < built.length; k++) {
             anchor.after(built[k].made.el)
             anchor = built[k].made.el
             wireExtra(built[k].m, built[k].made.uid, built[k].made.el)
           }
-          if (showLoading && !hasLoading) return createLoadingCard().then(function (el) {
-            anchor.after(el)
-            return null
-          })
+          if (more) anchor.after(more)
           return null
         })
+      })
     })
   }
 
-  function createLoadingCard() {
+  // A card-shaped silhouette with a "+" (or a spinner while loading).
+  function createMoreCard(key, moreState) {
     return ensureStyle().then(function () {
       return ctx.dom.createElement("div").then(function (el) {
         el.setAttribute("class", state.template.cls + " rw-xcard")
         el.setAttribute("data-media-entry-card-container", "")
         el.setAttribute("data-media-type", "anime")
-        el.setAttribute("data-rw-extra", "__loading")
+        el.setAttribute("data-rw-extra", "__more")
+        el.setAttribute("data-rw-more-state", moreState)
         el.setInnerHTML(
-          '<div class="rw-cover rw-skel"><div class="rw-spin"></div></div>' +
-            '<p class="text-sm" style="padding-top:0.5rem;opacity:0.7">Loading more anime...</p>'
+          moreState === "loading"
+            ? '<div class="rw-cover rw-skel"><div class="rw-spin"></div></div><p class="text-sm" style="padding-top:0.5rem;opacity:0.7">Loading...</p>'
+            : '<div class="rw-cover rw-skel rw-more" style="cursor:pointer"><span class="rw-plus">+</span></div><p class="text-sm" style="padding-top:0.5rem;opacity:0.7">Load more</p>'
         )
+        if (moreState === "idle") {
+          el.setCssText("cursor:pointer")
+          el.addEventListener("click", function () {
+            state.opened[key] = true
+            state.wantMore[key] = true
+            scheduleProcess(0)
+          })
+        }
         return el
       })
     })
@@ -1678,6 +1698,7 @@ function init() {
     SR.hasNext = true
     SR.loading = false
     SR.error = ""
+    SR.startedAt = 0
     SR.rendered = 0
     SR.els = {}
   }
@@ -1850,6 +1871,15 @@ function init() {
   }
 
   var searchRunning = false
+  var searchWarned = ""
+
+  function searchWarn(text) {
+    if (searchWarned === text) return
+    searchWarned = text
+    try {
+      ctx.toast.warning("Exclude Anime on List: " + text)
+    } catch (e) {}
+  }
 
   function processSearchPage() {
     if (searchRunning) return Promise.resolve(null)
@@ -1885,6 +1915,18 @@ function init() {
           })
           .then(function () {
             if (!SR.wrap) return null
+            // Never leave the page empty: show Seanime's own results if ours fail or take too long.
+            if (SR.error) {
+              list.removeAttribute("data-rw-search-on")
+              searchWarn("Could not load the list filter results: " + SR.error + ". Showing all results.")
+              return null
+            }
+            if (!SR.startedAt) SR.startedAt = Date.now()
+            if (SR.items.length === 0 && SR.loading === false && SR.page === 0 && Date.now() - SR.startedAt > 15000) {
+              list.removeAttribute("data-rw-search-on")
+              searchWarn("The list filter took too long. Showing all results.")
+              return null
+            }
             list.setAttribute("data-rw-search-on", "true")
             // Anime that just landed on a list leave the "Exclude" view at once.
             if (state.searchMode === "exclude") {
@@ -1926,6 +1968,10 @@ function init() {
       },
       function (err) {
         console.error("exclude-anime-on-list: search page error:", err)
+        searchWarn("search filter error: " + errText(err))
+        ctx.dom.queryOne("[data-search-page-list]").then(function (l) {
+          if (l) l.removeAttribute("data-rw-search-on")
+        })
         if (SR.sig) searchPoll()
       }
     )
