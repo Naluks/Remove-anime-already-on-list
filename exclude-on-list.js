@@ -1410,15 +1410,30 @@ function init() {
         else if (!state.opened[key] || (desired.length < needed && !pool.exhausted)) moreState = "idle"
       }
 
+      // When nothing can be shown, say why in the row itself.
+      var diagText = ""
+      if (needed > 0) {
+        if (!opts) diagText = "Replacements: " + (state.diag[key] || state.diagFilters || "waiting for the carousel filters")
+        else if (!state.template) diagText = "Replacements: waiting for an anime card to copy"
+        else if (pool && pool.failures > 0 && !pool.loading) diagText = "Replacements: " + (state.diag[key] || "AniList request failed")
+        else if (state.opened[key] && pool && pool.exhausted && desired.length < needed) diagText = "No more anime match this carousel."
+      }
+
       var want = {}
       for (var i = 0; i < desired.length; i++) want[String(desired[i].id)] = true
 
       var have = {}
       var anchor = null
+      var hasDiag = false
       var hasMore = false
       for (var c = 0; c < cards.length; c++) {
         var attrs = cards[c].attributes || {}
         var extraId = attrs["data-rw-extra"]
+        if (extraId === "__diag") {
+          if (diagText && !hasDiag && attrs["data-rw-diag"] === diagText) hasDiag = true
+          else cards[c].remove()
+          continue
+        }
         if (extraId === "__more") {
           if (moreState && !hasMore && attrs["data-rw-more-state"] === moreState) hasMore = true
           else cards[c].remove()
@@ -1457,7 +1472,22 @@ function init() {
             anchor = built[k].made.el
             wireExtra(built[k].m, built[k].made.uid, built[k].made.el)
           }
-          if (more) anchor.after(more)
+          if (more) {
+            anchor.after(more)
+            anchor = more
+          }
+          if (diagText && !hasDiag) {
+            return ctx.dom.createElement("div").then(function (note) {
+              note.setAttribute("data-media-entry-card-container", "")
+              note.setAttribute("data-media-type", "anime")
+              note.setAttribute("data-rw-extra", "__diag")
+              note.setAttribute("data-rw-diag", diagText)
+              note.setCssText("flex:none;width:250px;font-size:0.8rem;opacity:0.75;padding:0.75rem;border:1px dashed rgba(255,255,255,0.2);border-radius:0.5rem;align-self:flex-start")
+              note.setText(diagText)
+              anchor.after(note)
+              return null
+            })
+          }
           return null
         })
       })
