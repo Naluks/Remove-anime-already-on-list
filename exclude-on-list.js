@@ -2072,6 +2072,8 @@ function init() {
   // Decides which cards of one carousel are visible: skip the ones on a list
   // (when exclusion is on), keep at most `limit` of the rest, and when fewer
   // than the target remain, fill the gap with extra anime from the same search.
+  var DEFAULT_ROW_SIZE = 20
+
   function processRow(row, seen) {
     return row.query(ROW_CARD_SELECTOR).then(function (cards) {
       if (!cards || cards.length === 0) return null
@@ -2124,7 +2126,7 @@ function init() {
           }
 
           return step(0).then(function () {
-            var target = settings.limit > 0 ? settings.limit : natives.length
+            var target = settings.limit > 0 ? settings.limit : settings.exclude ? Math.max(natives.length, DEFAULT_ROW_SIZE) : natives.length
             var needed = Math.max(0, target - shown)
             return reconcileExtras(poolKey, cards, extras, needed, nativeIds)
           })
