@@ -52,11 +52,14 @@ function init() {
   var TITLES_KEY = "exclude_anime_on_list_titles_v2"
   var ROW_SETTINGS_KEY = "exclude_anime_on_list_rows_v1"
   var HIDDEN_KEY = "exclude_anime_on_list_hidden_v1"
+  var HIDDEN_AT_KEY = "exclude_anime_on_list_hidden_at_v1"
+  var HIDDEN_INFO_KEY = "exclude_anime_on_list_hidden_info_v1"
   var POOL_STORE_KEY = "exclude_anime_on_list_pool_v1"
   var ADDED_KEY = "exclude_anime_on_list_added_v1"
   var POOL_STORE_TTL_MS = 6 * 60 * 60 * 1000
   var SEARCH_MODE_KEY = "exclude_anime_on_list_search_mode_v1"
-  var MAX_SHOWS = 50
+  var MAX_SHOWS = 100
+  var DEFAULT_ROW_SIZE = 20
   var PENDING_TTL_MS = 2 * 60 * 1000
 
   var AUTO_SYNC_COOLDOWN_MS = 60 * 1000
@@ -69,6 +72,7 @@ function init() {
     rowOpts: {}, // carousel filters from the server, by row key (key#N for carousels sharing a name)
     rowOptsList: {}, // all filters of carousels sharing a name, in layout order
     searchMode: "all", // search page: "all" | "exclude" | "only"
+    hiddenAt: {}, // when each anime was hidden: { id: timestamp }
     hidden: {}, // anime the user hid with the eye button: { id: title }
     pools: {}, // extra anime already fetched, by row key
     lastLog: {},
@@ -108,6 +112,8 @@ function init() {
 
     var hid = safeGet(HIDDEN_KEY)
     if (hid && typeof hid === "object") state.hidden = hid
+    var hat = safeGet(HIDDEN_AT_KEY)
+    if (hat && typeof hat === "object") state.hiddenAt = hat
 
     var al = safeGet(AL_IDS_KEY)
     if (al && typeof al === "object") state.alIds = al
@@ -124,6 +130,7 @@ function init() {
 
   function saveHidden() {
     safeSet(HIDDEN_KEY, state.hidden)
+    safeSet(HIDDEN_AT_KEY, state.hiddenAt)
   }
 
   function hiddenCount() {
@@ -329,6 +336,12 @@ function init() {
     "display:inline-flex;align-items:center;padding:0.1rem 0.45rem;border-radius:0.35rem;" +
     "font-size:0.75rem;line-height:1.2;font-weight:500;cursor:pointer;" +
     "background:rgba(255,255,255,0.07);color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
+  var SELECT_CSS =
+    "height:2rem;padding:0 0.6rem;border-radius:0.5rem;font-size:0.875rem;cursor:pointer;color-scheme:dark;" +
+    "background:#101013;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
+  var NUM_CSS =
+    "width:4.5rem;height:2rem;padding:0 0.5rem;border-radius:0.5rem;font-size:0.875rem;color-scheme:dark;" +
+    "background:#101013;color:#e4e4e7;border:1px solid rgba(255,255,255,0.14)"
   var STEP_CSS =
     "width:2rem;height:2rem;display:inline-flex;align-items:center;justify-content:center;" +
     "border-radius:0.5rem;font-size:1rem;font-weight:600;cursor:pointer;" +
@@ -352,10 +365,6 @@ function init() {
     return isSyncing ? "" : state.lastSyncText || ""
   }
 
-  function limitText(limit) {
-    return limit > 0 ? String(limit) : "Default"
-  }
-
   function refreshControls() {
     if (!controls) return
     try {
@@ -365,11 +374,17 @@ function init() {
       controls.syncBtn.setText(isSyncing ? "Syncing..." : "Sync")
       controls.toggleBtn.setText(row.exclude ? "Enabled" : "Disabled")
       controls.toggleBtn.setCssText(row.exclude ? ENABLED_CSS : DISABLED_CSS)
-      controls.countVal.setText(limitText(row.limit))
-      controls.manageBtn.setText(controls.hiddenOpen ? "Close" : "Manage (" + hiddenCount() + ")")
-      controls.diag.setText(
-        "Replacement anime: " + (state.diag[rowKey(controls.key)] || state.diagFilters || "waiting for the home screen...")
-      )
+      if (controls.optionsBuilt) {
+        var preset = row.limit === 0 || [5, 10, 15, 25, 30, 35, 40].indexOf(row.limit) !== -1
+        var isCustom = !!controls.customMode || !preset
+        controls.select.setProperty("value", isCustom ? "custom" : row.limit === 0 ? "default" : String(row.limit))
+        if (isCustom) {
+          controls.custom.removeStyle("display")
+          controls.custom.setProperty("value", row.limit > 0 ? String(row.limit) : "")
+        } else {
+          controls.custom.setCssText(NUM_CSS + ";display:none")
+        }
+      }
     } catch (e) {
       // The dialog was closed; the next injection replaces `controls`.
       controls = null
@@ -433,26 +448,20 @@ function init() {
       [
         "p",
         DESC_CSS,
-        "Most anime this carousel shows. Default shows everything the carousel loaded. Hidden anime are replaced by the next ones it loaded.",
+        "Most anime this carousel shows. Hidden anime and anime you add to your list are replaced by new ones.",
       ], // 13 desc B
-      ["div", "display:flex;align-items:center;gap:0.5rem"], // 14 stepper
-      ["button", STEP_CSS, "-"], // 15 minus
-      ["span", "min-width:3.5rem;text-align:center;font-size:0.875rem;font-weight:600;color:#fff", limitText(start.limit)], // 16 value
-      ["button", STEP_CSS, "+"], // 17 plus
-      ["p", "font-size:0.75rem;opacity:0.75;margin-top:0.3rem", ""], // 18 replacement status
-      ["div", ROW_CSS], // 19 row C (hidden anime)
-      ["div", "flex:1"], // 20 left C
-      ["div", TITLE_CSS, "Hidden anime"], // 21 title C
-      ["p", DESC_CSS, "Anime you hid with the eye button on a replacement card. Unhide them here."], // 22 desc C
-      ["button", SYNC_CSS, "Manage"], // 23 manage button
-      ["div", "display:flex;flex-direction:column;gap:0.35rem;margin-top:0.5rem"], // 24 hidden list
-    ]).then(function (els) {
+      ["div", "display:flex;align-items:center;gap:0.5rem"], // 14 picker
+      ["select", SELECT_CSS], // 15 select
+      ["input", NUM_CSS + ";display:none"], // 16 custom number
+        ]).then(function (els) {
       var wrap = els[0]
       wrap.setAttribute(CONTROL_ATTR, "true")
       els[7].setAttribute("type", "button")
       els[9].setAttribute("type", "button")
-      els[15].setAttribute("type", "button")
-      els[17].setAttribute("type", "button")
+      els[16].setAttribute("type", "number")
+      els[16].setAttribute("min", "1")
+      els[16].setAttribute("max", String(MAX_SHOWS))
+      els[16].setAttribute("placeholder", "How many")
 
       els[5].append(els[6])
       els[5].append(els[7])
@@ -465,23 +474,13 @@ function init() {
 
       els[14].append(els[15])
       els[14].append(els[16])
-      els[14].append(els[17])
       els[11].append(els[12])
       els[11].append(els[13])
-      els[11].append(els[18])
       els[10].append(els[11])
       els[10].append(els[14])
 
-      els[23].setAttribute("type", "button")
-      els[20].append(els[21])
-      els[20].append(els[22])
-      els[19].append(els[20])
-      els[19].append(els[23])
-
       wrap.append(els[1])
       wrap.append(els[10])
-      wrap.append(els[19])
-      wrap.append(els[24])
 
       var c = {
         key: startKey,
@@ -490,68 +489,10 @@ function init() {
         status: els[8],
         syncBtn: els[7],
         toggleBtn: els[9],
-        countVal: els[16],
-        diag: els[18],
-        manageBtn: els[23],
-        hiddenList: els[24],
-        hiddenOpen: false,
-        hiddenEls: [],
+        select: els[15],
+        custom: els[16],
+        optionsBuilt: false,
       }
-
-      function rebuildHiddenList() {
-        for (var r = 0; r < c.hiddenEls.length; r++) {
-          try {
-            c.hiddenEls[r].remove()
-          } catch (e) {}
-        }
-        c.hiddenEls = []
-        if (!c.hiddenOpen) return
-        var ids = Object.keys(state.hidden)
-        if (ids.length === 0) {
-          ctx.dom.createElement("p").then(function (p) {
-            p.setCssText("font-size:0.75rem;opacity:0.7")
-            p.setText("No hidden anime.")
-            c.hiddenList.append(p)
-            c.hiddenEls.push(p)
-          })
-          return
-        }
-        function addItem(i) {
-          if (i >= ids.length || !c.hiddenOpen) return
-          var id = ids[i]
-          ctx.dom.createElement("div").then(function (row) {
-            row.setCssText("display:flex;align-items:center;gap:0.5rem;font-size:0.8rem")
-            return ctx.dom.createElement("span").then(function (label) {
-              label.setCssText("flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap")
-              label.setText(String(state.hidden[id] || id))
-              return ctx.dom.createElement("button").then(function (btn) {
-                btn.setCssText(SYNC_CSS)
-                btn.setAttribute("type", "button")
-                btn.setText("Unhide")
-                btn.addEventListener("click", function () {
-                  delete state.hidden[id]
-                  saveHidden()
-                  rebuildHiddenList()
-                  refreshControls()
-                  scheduleProcess(0)
-                })
-                row.append(label)
-                row.append(btn)
-                c.hiddenList.append(row)
-                c.hiddenEls.push(row)
-                addItem(i + 1)
-              })
-            })
-          })
-        }
-        addItem(0)
-      }
-
-      c.manageBtn.addEventListener("click", function () {
-        c.hiddenOpen = !c.hiddenOpen
-        rebuildHiddenList()
-        refreshControls()
-      })
 
       // Re-read the Name field so the right carousel gets the change even if
       // the user renamed it while the dialog is open.
@@ -575,22 +516,59 @@ function init() {
         })
       })
 
-      function changeLimit(delta) {
+      function applyLimit(n) {
         withKey(function () {
-          var next = getRow(c.key).limit + delta
-          if (next < 0) next = 0
-          if (next > MAX_SHOWS) next = MAX_SHOWS
-          setRow(c.key, { limit: next })
+          n = Math.floor(Number(n))
+          if (!(n > 0)) n = 0
+          if (n > MAX_SHOWS) n = MAX_SHOWS
+          setRow(c.key, { limit: n })
           refreshControls()
           scheduleProcess(0)
         })
       }
-      els[15].addEventListener("click", function () {
-        changeLimit(-1)
+
+      // Options are real <option> elements; the current value is set in refreshControls.
+      var presets = [5, 10, 15, 25, 30, 35, 40]
+      var optionSpecs = [["default", "Default (" + DEFAULT_ROW_SIZE + ")"]]
+      for (var pi = 0; pi < presets.length; pi++) optionSpecs.push([String(presets[pi]), String(presets[pi])])
+      optionSpecs.push(["custom", "Custom..."])
+      function addOption(i) {
+        if (i >= optionSpecs.length) {
+          c.optionsBuilt = true
+          refreshControls()
+          return
+        }
+        ctx.dom.createElement("option").then(function (o) {
+          o.setAttribute("value", optionSpecs[i][0])
+          o.setText(optionSpecs[i][1])
+          c.select.append(o)
+          addOption(i + 1)
+        })
+      }
+      addOption(0)
+
+      c.select.addEventListener("change", function () {
+        c.select.getProperty("value").then(function (v) {
+          v = String(v || "")
+          if (v === "default") {
+            c.customMode = false
+            applyLimit(0)
+          } else if (v === "custom") {
+            c.customMode = true
+            refreshControls()
+          } else {
+            c.customMode = false
+            applyLimit(Number(v))
+          }
+        })
       })
-      els[17].addEventListener("click", function () {
-        changeLimit(1)
-      })
+      function readCustom() {
+        c.custom.getProperty("value").then(function (v) {
+          var n = Math.floor(Number(String(v || "").replace(",", ".")))
+          if (n > 0) applyLimit(n)
+        })
+      }
+      c.custom.addEventListener("change", readCustom)
 
       c.syncBtn.addEventListener("click", function () {
         if (isSyncing) return
@@ -637,6 +615,8 @@ function init() {
   function injectIntoDialog(dialog) {
     return dialog.getText().then(function (text) {
       if (!text || text.indexOf(DIALOG_TITLE) === -1) return null
+      // The extension's own details page mentions the dialog name too: never touch it.
+      if (text.indexOf("Manifest URL") !== -1 || text.indexOf("Uninstall") !== -1 || text.indexOf("Check for updates") !== -1) return null
       return dialog.query(CONTROL_SELECTOR).then(function (existing) {
         if (existing && existing.length > 0) return null
         return readDialogName(dialog).then(function (name) {
@@ -1084,6 +1064,7 @@ function init() {
 
   function requestMorePool(key, force) {
     var pool = poolFor(key)
+    if (force && pool.exhausted) pool.exhausted = false
     if (pool.loading || pool.exhausted || !state.rowOpts[key]) return
     if (force) {
       pool.retryAt = 0
@@ -1251,32 +1232,33 @@ function init() {
 
   // ---- hide button (carousel cards only) -----------------------------------------
 
-  var hbDone = {}
   var lastBridgeSeq = ""
 
   function addHideButton(card) {
     var attrs = card.attributes || {}
     var id = attrs["data-media-id"]
-    if (!id || attrs["data-rw-hb"] || (card.id && hbDone[card.id])) return Promise.resolve(null)
-    if (card.id) hbDone[card.id] = true
-    var uid = ++cardUid
-    return ctx.dom.createElement("div").then(function (wrap) {
-      wrap.setAttribute("class", "rw-hbw")
-      wrap.setAttribute("data-rw-hbw", "")
-      wrap.setInnerHTML(
-        '<div id="rw-hb-' + uid + '" class="rw-hb" title="Hide this anime (you can unhide it in the carousel settings)">' + ICON_HIDE + "</div>"
-      )
-      card.append(wrap)
-      card.setAttribute("data-rw-hb", "1")
-      ctx.setTimeout(function () {
-        try {
-          ctx.dom.asElement("rw-hb-" + uid).addEventListener("click", function () {
-            hideAnime(String(id), card)
-          })
-        } catch (err) {
-          console.error("exclude-anime-on-list: could not wire the hide button:", err)
-        }
-      }, 60)
+    if (!id) return Promise.resolve(null)
+    // Look inside the card every time: the page may have rebuilt it without our button.
+    return card.query("[data-rw-hbw]").then(function (found) {
+      if (found && found.length > 0) return null
+      var uid = ++cardUid
+      return ctx.dom.createElement("div").then(function (wrap) {
+        wrap.setAttribute("class", "rw-hbw")
+        wrap.setAttribute("data-rw-hbw", "")
+        wrap.setInnerHTML(
+          '<div id="rw-hb-' + uid + '" class="rw-hb" title="Hide this anime (unhide it in the Exclude Anime on List tray)">' + ICON_HIDE + "</div>"
+        )
+        card.append(wrap)
+        ctx.setTimeout(function () {
+          try {
+            ctx.dom.asElement("rw-hb-" + uid).addEventListener("click", function () {
+              hideAnime(String(id), card)
+            })
+          } catch (err) {
+            console.error("exclude-anime-on-list: could not wire the hide button:", err)
+          }
+        }, 60)
+      })
     })
   }
 
@@ -1289,8 +1271,12 @@ function init() {
       })
       .then(function (title) {
         state.hidden[id] = title
+        state.hiddenAt[id] = Date.now()
         saveHidden()
         refreshControls()
+        try {
+          hiddenTray.update()
+        } catch (e) {}
         try {
           var a = card.attributes || {}
           if (a["data-rw-extra"]) card.remove()
@@ -1350,7 +1336,7 @@ function init() {
       var moreState = ""
       if (opts && state.template && needed > 0 && pool) {
         if (pool.loading) moreState = "loading"
-        else if (!state.opened[key] || (desired.length < needed && !pool.exhausted)) moreState = "idle"
+        else if (!state.opened[key] || desired.length < needed) moreState = "idle"
       }
 
       var summary =
@@ -2014,8 +2000,6 @@ function init() {
   // Decides which cards of one carousel are visible: skip the ones on a list
   // (when exclusion is on), keep at most `limit` of the rest, and when fewer
   // than the target remain, fill the gap with extra anime from the same search.
-  var DEFAULT_ROW_SIZE = 20
-
   function processRow(row, seen) {
     return row.query(ROW_CARD_SELECTOR).then(function (cards) {
       if (!cards || cards.length === 0) return null
@@ -2237,6 +2221,312 @@ function init() {
   } catch (e) {
     console.error("Could not watch for added anime:", e)
   }
+
+
+  // ---- tray: hidden anime manager -----------------------------------------------
+
+  var ICON_URL = "https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/icon.png"
+  var ICON_DATA = "data:image/png;base64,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"
+
+  var hiddenInfo = {} // { id: { romaji, english, score, genres, year, season, format, status } }
+  var infoLoading = false
+  var infoFailed = 0
+  var infoTried = {}
+  try {
+    var storedInfo = safeGet(HIDDEN_INFO_KEY)
+    if (storedInfo && typeof storedInfo === "object") hiddenInfo = storedInfo
+  } catch (e) {}
+
+  var HIDDEN_INFO_QUERY =
+    "query($ids:[Int],$perPage:Int){Page(page:1,perPage:$perPage){media(id_in:$ids,type:ANIME){" +
+    "id title{romaji english native} averageScore meanScore genres seasonYear startDate{year} season format status}}}"
+
+  function loadHiddenInfo() {
+    if (infoLoading) return
+    var missing = []
+    var ids = Object.keys(state.hidden)
+    for (var i = 0; i < ids.length; i++) {
+      if (!hiddenInfo[ids[i]] && !infoTried[ids[i]]) missing.push(Number(ids[i]))
+    }
+    if (missing.length === 0) return
+    missing = missing.slice(0, 50)
+    infoLoading = true
+    missing.forEach(function (n) {
+      infoTried[String(n)] = true
+    })
+    enqueueAni(
+      function () {
+        var token = ""
+        try {
+          token = String($database.anilist.getToken() || "")
+        } catch (e) {}
+        var res = $anilist.customQuery({ query: HIDDEN_INFO_QUERY, variables: { ids: missing, perPage: 50 } }, token)
+        if (res && res.errors && res.errors.length) throw new Error(String(res.errors[0].message))
+        var data = res && res.data ? res.data : res
+        var media = data && data.Page && data.Page.media ? data.Page.media : []
+        for (var k = 0; k < media.length; k++) {
+          var m = media[k]
+          var t = m.title || {}
+          hiddenInfo[String(m.id)] = {
+            romaji: t.romaji || t.english || t.native || "",
+            english: t.english || "",
+            score: m.averageScore || m.meanScore || 0,
+            genres: m.genres || [],
+            year: m.seasonYear || (m.startDate && m.startDate.year) || 0,
+            season: m.season || "",
+            format: m.format || "",
+            status: m.status || "",
+          }
+        }
+        safeSet(HIDDEN_INFO_KEY, hiddenInfo)
+        return null
+      },
+      true
+    )
+      .then(null, function (e) {
+        infoFailed++
+        console.error("exclude-anime-on-list: could not load details of hidden anime:", e)
+        // let the next open try again
+        missing.forEach(function (n) {
+          delete infoTried[String(n)]
+        })
+      })
+      .then(function () {
+        infoLoading = false
+        hiddenTray.update()
+        loadHiddenInfo()
+      })
+  }
+
+  var hiddenTray = ctx.newTray({
+    iconUrl: ICON_DATA,
+    withContent: true,
+    width: "34rem",
+  })
+
+  var fSearch = ctx.fieldRef("")
+  var fGenre = ctx.state("")
+  var fYear = ctx.state("")
+  var fSeason = ctx.state("")
+  var fFormat = ctx.state("")
+  var fStatus = ctx.state("")
+  var fSort = ctx.state("recent")
+  var fLimit = ctx.state(30)
+  var openHandlers = {}
+
+  function stateSetter(name, st) {
+    ctx.registerEventHandler(name, function (e) {
+      st.set(e && e.value !== undefined && e.value !== null ? String(e.value) : "")
+      fLimit.set(30)
+    })
+  }
+  stateSetter("rw-f-genre", fGenre)
+  stateSetter("rw-f-year", fYear)
+  stateSetter("rw-f-season", fSeason)
+  stateSetter("rw-f-format", fFormat)
+  stateSetter("rw-f-status", fStatus)
+  stateSetter("rw-f-sort", fSort)
+  ctx.registerEventHandler("rw-f-search", function (e) {
+    fSearch.setValue(e && e.value !== undefined ? String(e.value) : "")
+    fLimit.set(30)
+    hiddenTray.update()
+  })
+  ctx.registerEventHandler("rw-f-clear", function () {
+    fSearch.setValue("")
+    fGenre.set("")
+    fYear.set("")
+    fSeason.set("")
+    fFormat.set("")
+    fStatus.set("")
+    fSort.set("recent")
+    fLimit.set(30)
+  })
+  ctx.registerEventHandler("rw-f-more", function () {
+    fLimit.set(fLimit.get() + 30)
+  })
+  ctx.registerEventHandler("rw-f-unhide-all", function () {
+    state.hidden = {}
+    state.hiddenAt = {}
+    saveHidden()
+    refreshControls()
+    scheduleProcess(0)
+    hiddenTray.update()
+  })
+
+  function trayHandler(prefix, id, fn) {
+    var name = prefix + id
+    if (!openHandlers[name]) {
+      openHandlers[name] = true
+      ctx.registerEventHandler(name, fn)
+    }
+    return name
+  }
+
+  var TRAY_SEASONS = ["WINTER", "SPRING", "SUMMER", "FALL"]
+  var TRAY_FORMATS = ["TV", "TV_SHORT", "MOVIE", "OVA", "ONA", "SPECIAL"]
+  var TRAY_STATUSES = ["FINISHED", "RELEASING", "NOT_YET_RELEASED", "HIATUS", "CANCELLED"]
+  var TRAY_GENRES = ["Action", "Adventure", "Comedy", "Drama", "Ecchi", "Fantasy", "Horror", "Mahou Shoujo", "Mecha", "Music", "Mystery", "Psychological", "Romance", "Sci-Fi", "Slice of Life", "Sports", "Supernatural", "Thriller"]
+
+  function nice(v) {
+    return String(v || "").toLowerCase().replace(/_/g, " ").replace(/(^|\s)\S/g, function (c) {
+      return c.toUpperCase()
+    })
+  }
+
+  function opts(first, values, labeler) {
+    var out = [{ label: first, value: "" }]
+    for (var i = 0; i < values.length; i++) {
+      out.push({ label: labeler ? labeler(values[i]) : String(values[i]), value: String(values[i]) })
+    }
+    return out
+  }
+
+  function visibleHidden() {
+    var q = String(fSearch.current || "").trim().toLowerCase()
+    var list = []
+    var ids = Object.keys(state.hidden)
+    for (var i = 0; i < ids.length; i++) {
+      var id = ids[i]
+      var info = hiddenInfo[id]
+      var name = (info && info.romaji) || state.hidden[id] || id
+      if (q) {
+        var hay = (name + " " + ((info && info.english) || "") + " " + (state.hidden[id] || "")).toLowerCase()
+        if (hay.indexOf(q) === -1) continue
+      }
+      if (fGenre.get() && !(info && info.genres.indexOf(fGenre.get()) !== -1)) continue
+      if (fYear.get() && !(info && String(info.year) === fYear.get())) continue
+      if (fSeason.get() && !(info && info.season === fSeason.get())) continue
+      if (fFormat.get() && !(info && info.format === fFormat.get())) continue
+      if (fStatus.get() && !(info && info.status === fStatus.get())) continue
+      list.push({ id: id, name: name, info: info, at: state.hiddenAt[id] || 0 })
+    }
+    var sort = fSort.get()
+    list.sort(function (a, b) {
+      if (sort === "name") return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+      if (sort === "score") return ((b.info && b.info.score) || 0) - ((a.info && a.info.score) || 0)
+      if (sort === "year") return ((b.info && b.info.year) || 0) - ((a.info && a.info.year) || 0)
+      return b.at - a.at
+    })
+    return list
+  }
+
+  hiddenTray.render(function () {
+    var total = hiddenCount()
+    var years = {}
+    Object.keys(state.hidden).forEach(function (id) {
+      var inf = hiddenInfo[id]
+      if (inf && inf.year) years[inf.year] = true
+    })
+    var yearList = Object.keys(years).map(Number).sort(function (a, b) {
+      return b - a
+    })
+
+    var head = [
+      hiddenTray.text("Hidden anime (" + total + ")", { style: { fontWeight: "700", fontSize: "1.05rem" } }),
+      hiddenTray.text("Anime you hid with the eye button on a carousel card. Unhide one to let it show up again.", {
+        style: { fontSize: "0.8rem", opacity: "0.7" },
+      }),
+    ]
+    if (total === 0) return hiddenTray.stack(head.concat([hiddenTray.text("Nothing is hidden.", { style: { opacity: "0.7" } })]), { gap: 2 })
+
+    var filters = hiddenTray.stack(
+      [
+        hiddenTray.input({ placeholder: "Search by name", fieldRef: fSearch, onChange: "rw-f-search" }),
+        hiddenTray.flex(
+          [
+            hiddenTray.select({ label: "Genre", options: opts("Any genre", TRAY_GENRES), value: fGenre.get(), onChange: "rw-f-genre" }),
+            hiddenTray.select({ label: "Year", options: opts("Any year", yearList), value: fYear.get(), onChange: "rw-f-year" }),
+            hiddenTray.select({ label: "Season", options: opts("Any season", TRAY_SEASONS, nice), value: fSeason.get(), onChange: "rw-f-season" }),
+          ],
+          { gap: 2 }
+        ),
+        hiddenTray.flex(
+          [
+            hiddenTray.select({ label: "Format", options: opts("Any format", TRAY_FORMATS, nice), value: fFormat.get(), onChange: "rw-f-format" }),
+            hiddenTray.select({ label: "Status", options: opts("Any status", TRAY_STATUSES, nice), value: fStatus.get(), onChange: "rw-f-status" }),
+            hiddenTray.select({
+              label: "Sort",
+              options: [
+                { label: "Recently hidden", value: "recent" },
+                { label: "Name (A-Z)", value: "name" },
+                { label: "Score (high-low)", value: "score" },
+                { label: "Year (new-old)", value: "year" },
+              ],
+              value: fSort.get(),
+              onChange: "rw-f-sort",
+            }),
+          ],
+          { gap: 2 }
+        ),
+        hiddenTray.flex(
+          [
+            hiddenTray.button("Clear filters", { onClick: "rw-f-clear", intent: "gray-subtle", size: "sm" }),
+            hiddenTray.button("Unhide all", { onClick: "rw-f-unhide-all", intent: "alert-subtle", size: "sm" }),
+          ],
+          { gap: 2 }
+        ),
+      ],
+      { gap: 2 }
+    )
+
+    var list = visibleHidden()
+    var shown = list.slice(0, fLimit.get())
+    var rows = shown.map(function (it) {
+      var openName = trayHandler("rw-open-", it.id, function () {
+        try {
+          hiddenTray.close()
+        } catch (e) {}
+        ctx.screen.navigateTo("/entry", { id: it.id })
+      })
+      var unhideName = trayHandler("rw-unhide-", it.id, function () {
+        delete state.hidden[it.id]
+        delete state.hiddenAt[it.id]
+        saveHidden()
+        refreshControls()
+        scheduleProcess(0)
+        hiddenTray.update()
+      })
+      var inf = it.info
+      var score = inf && inf.score ? "  " + (inf.score / 10).toFixed(1) : ""
+      var meta = []
+      if (inf) {
+        if (inf.year) meta.push(String(inf.year))
+        if (inf.format) meta.push(nice(inf.format))
+        if (inf.genres && inf.genres.length) meta.push(inf.genres.slice(0, 3).join(", "))
+      }
+      return hiddenTray.flex(
+        [
+          hiddenTray.stack(
+            [
+              hiddenTray.flex(
+                [
+                  hiddenTray.button(it.name, { onClick: openName, intent: "gray-subtle", size: "sm", style: { background: "transparent", border: "0", padding: "0", height: "auto", textAlign: "left", fontWeight: "600", color: "#a5b4fc", textDecoration: "underline" } }),
+                  inf && inf.score ? hiddenTray.text("★" + score.trim(), { style: { color: "#fcd34d", fontSize: "0.8rem", whiteSpace: "nowrap" } }) : hiddenTray.text(""),
+                ],
+                { gap: 2, style: { alignItems: "center" } }
+              ),
+              hiddenTray.text(inf ? meta.join(" | ") : "loading details...", { style: { fontSize: "0.72rem", opacity: "0.6" } }),
+            ],
+            { gap: 0, style: { flex: "1", minWidth: "0" } }
+          ),
+          hiddenTray.anchor("AniList", { href: "https://anilist.co/anime/" + it.id, target: "_blank", style: { fontSize: "0.8rem" } }),
+          hiddenTray.button("Unhide", { onClick: unhideName, intent: "primary-subtle", size: "sm" }),
+        ],
+        { gap: 2, style: { alignItems: "center" } }
+      )
+    })
+
+    var body = list.length === 0 ? [hiddenTray.text("No hidden anime match these filters.", { style: { opacity: "0.7" } })] : rows
+    if (list.length > shown.length) {
+      body.push(hiddenTray.button("Show more (" + (list.length - shown.length) + " left)", { onClick: "rw-f-more", intent: "gray-subtle", size: "sm" }))
+    }
+    return hiddenTray.stack(head.concat([filters, hiddenTray.text(list.length + " shown", { style: { fontSize: "0.75rem", opacity: "0.6" } }), hiddenTray.stack(body, { gap: 2 })]), { gap: 3 })
+  })
+
+  hiddenTray.onOpen(function () {
+    loadHiddenInfo()
+    hiddenTray.update()
+  })
 
   ctx.dom.onReady(function () {
     startObservers()
