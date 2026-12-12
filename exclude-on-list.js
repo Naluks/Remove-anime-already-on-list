@@ -354,6 +354,35 @@ function init() {
   var processing = false
   var rerun = false
   var processScheduled = false
+  var processGen = 0 // a pass that was given up on must not reset the flag of a newer pass
+
+  // Seanime never answers a page request that was in flight when the page reloaded or changed tab,
+  // and a fetch can hang too. Without a limit, one such request leaves a "busy" flag on for ever and
+  // the whole plugin stops until it is reloaded. Every wait therefore gets a deadline.
+  function withTimeout(promise, ms, label) {
+    return new Promise(function (resolve, reject) {
+      var done = false
+      var timer = ctx.setTimeout(function () {
+        if (done) return
+        done = true
+        reject(new Error((label || "request") + " took longer than " + Math.round(ms / 1000) + "s"))
+      }, ms)
+      Promise.resolve(promise).then(
+        function (v) {
+          if (done) return
+          done = true
+          try { if (typeof timer === "function") timer() } catch (e) {}
+          resolve(v)
+        },
+        function (e) {
+          if (done) return
+          done = true
+          try { if (typeof timer === "function") timer() } catch (e2) {}
+          reject(e)
+        }
+      )
+    })
+  }
 
   // ---- control rows (inside "Configure Anime Carousel") --------------------
 
@@ -772,9 +801,9 @@ function init() {
             return state.apiBase
           })
 
-    return baseP
+    return withTimeout(baseP, 10000, "finding the server address")
       .then(function (base) {
-        return fetch(base + "/api/v1/status/home-items")
+        return withTimeout(fetch(base + "/api/v1/status/home-items"), 15000, "reading the carousel filters")
       })
       .then(function (res) {
         if (res && res.ok === false) throw new Error("HTTP " + res.status + " (is the server password protected?)")
@@ -880,11 +909,11 @@ function init() {
     if (o.format) body.format = o.format
     if (o.isAdult) body.isAdult = true
     if (o.countryOfOrigin) body.countryOfOrigin = o.countryOfOrigin
-    return fetch(state.apiBase + "/api/v1/anilist/list-anime", {
+    return withTimeout(fetch(state.apiBase + "/api/v1/anilist/list-anime", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
-    })
+    }), 25000, "local server request")
       .then(function (res) {
         if (res && res.ok === false) throw new Error("local server answered HTTP " + res.status)
         return res.json()
@@ -1052,7 +1081,7 @@ function init() {
       } catch (e) {
         p = Promise.reject(e)
       }
-      Promise.resolve(p)
+      withTimeout(p, 30000, "AniList request")
         .then(job.resolve, job.reject)
         .then(function () {
           aniLastAt = Date.now()
@@ -2109,21 +2138,27 @@ function init() {
       processScheduled = false
       processing = true
       rerun = false
-      processAllRows()
-        .then(function () {
-          var synced = false
-          try {
-            synced = maybeAutoSync()
-          } catch (e) {
-            console.error("Auto sync failed:", e)
-          }
-          return synced ? processAllRows() : null
-        })
+      var gen = ++processGen
+      withTimeout(
+        processAllRows()
+          .then(function () {
+            var synced = false
+            try {
+              synced = maybeAutoSync()
+            } catch (e) {
+              console.error("Auto sync failed:", e)
+            }
+            return synced ? processAllRows() : null
+          }),
+        20000,
+        "updating the carousels"
+      )
         .then(null, function (err) {
           setFiltersDiag("error while updating the home screen: " + errText(err))
           console.error("exclude-anime-on-list: failed to update the home carousels:", err)
         })
         .then(function () {
+          if (gen !== processGen) return
           processing = false
           if (rerun) {
             rerun = false
@@ -2131,6 +2166,16 @@ function init() {
           }
         })
     }, delay === undefined ? 40 : delay)
+  }
+
+  // Called when the page is reconnected: whatever was in flight will never answer
+  function resetBusyFlags() {
+    processGen++
+    processing = false
+    processScheduled = false
+    rerun = false
+    injecting = false
+    homeItemsLoading = false
   }
 
   // ---- wiring ----------------------------------------------------------------
@@ -2536,9 +2581,26 @@ function init() {
   })
 
   ctx.dom.onMainTabReady(function () {
-    injecting = false
+    resetBusyFlags()
+    startObservers()
     scheduleProcess(0)
   })
+
+  // Last line of defence: if a pass is somehow still marked busy long after it should have ended
+  var busySince = 0
+  ctx.setInterval(function () {
+    if (!processing) {
+      busySince = 0
+      return
+    }
+    if (!busySince) busySince = Date.now()
+    else if (Date.now() - busySince > 45000) {
+      console.warn("exclude-anime-on-list: an update pass was stuck, restarting it")
+      busySince = 0
+      resetBusyFlags()
+      scheduleProcess(0)
+    }
+  }, 15000)
 
   ctx.screen.onNavigate(function (e) {
     if (e && e.pathname === "/" || e.pathname === "/search") scheduleProcess(400)
