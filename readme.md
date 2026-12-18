@@ -4,6 +4,14 @@
 
 Exclude Anime on List adds an **Exclude anime on list** option to each Home carousel. Anime already on any of your AniList lists disappear from the row and are replaced by new ones, so every row only shows things you have not touched.
 
+| | |
+| --- | --- |
+| **ID** | `exclude-anime-on-list` |
+| **Author** | Naluks |
+| **Language** | Multi-language, written in JavaScript |
+| **Manifest URL** | `https://raw.githubusercontent.com/Naluks/Remove-anime-already-on-list/main/exclude-anime-on-list.json` |
+| **Website** | https://github.com/Naluks/Remove-anime-already-on-list |
+
 ## Features
 
 - **Per-carousel settings** inside *Configure Anime Carousel*: **Exclude anime on list** (on/off), **Number of shows** (5 to 40, or a custom number up to 100) and a **Sync** button.
